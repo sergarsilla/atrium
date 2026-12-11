@@ -11,7 +11,8 @@ from gi.repository import GLib, GObject, Gtk, Pango
 from .home import avatar
 from .sidebar import display_path
 
-GIT_SAFE = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+# No index lock (a concurrent commit must never fail because a chat opened), no repo hooks or fsmonitor.
+GIT_SAFE = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
 
 def repo_state(cwd: str) -> dict:

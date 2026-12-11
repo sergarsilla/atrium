@@ -576,16 +576,17 @@ class Window(Adw.ApplicationWindow):
             transcript = Gio.File.new_for_path(session.path)
             folder = Gio.File.new_for_path(os.path.join(os.path.dirname(session.path), session_id))
             try:
-                transcript.trash(None)
                 if folder.query_exists(None):
                     folder.trash(None)
+                transcript.trash(None)
             except GLib.Error as error:
                 failed = Adw.AlertDialog(heading="Could not move to trash", body=error.message)
                 failed.add_response("ok", "OK")
                 failed.present(self)
-                return
-            self.sidebar.forget(session_id)
-            self.refresh()
+            finally:
+                if not transcript.query_exists(None):
+                    self.sidebar.forget(session_id)
+                self.refresh()
 
         self._confirm(
             "Move this session to the trash?",

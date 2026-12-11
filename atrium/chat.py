@@ -570,8 +570,12 @@ class ChatView(Gtk.Box):
             return
 
         def context(data):
-            if isinstance(data, dict):
+            if not isinstance(data, dict):
+                return
+            try:
                 self.composer.set_context(int(data.get("totalTokens") or 0), int(data.get("maxTokens") or 0))
+            except (TypeError, ValueError):
+                pass
 
         def usage(data):
             if isinstance(data, dict):
@@ -594,7 +598,8 @@ class ChatView(Gtk.Box):
             return
 
         def render(data):
-            servers = (data or {}).get("mcpServers") or []
+            servers = data.get("mcpServers") if isinstance(data, dict) else None
+            servers = [s for s in servers if isinstance(s, dict)] if isinstance(servers, list) else []
             box.remove(status)
             if not servers:
                 box.append(Gtk.Label(label="No MCP servers configured.", xalign=0))
@@ -616,7 +621,10 @@ class ChatView(Gtk.Box):
     def _mcp_row(self, server: dict, popover: Gtk.Popover) -> Gtk.Widget:
         name = str(server.get("name", ""))
         state = str(server.get("status", "unknown"))
-        row = Adw.ActionRow(title=GLib.markup_escape_text(name), subtitle=state.replace("-", " "))
+        row = Adw.ActionRow()
+        row.set_use_markup(False)  # before any text: names and states come from the CLI
+        row.set_title(name)
+        row.set_subtitle(state.replace("-", " "))
         row.set_title_lines(1)
         mark = Gtk.Box(valign=Gtk.Align.CENTER)
         mark.add_css_class("status-mark")
@@ -628,7 +636,9 @@ class ChatView(Gtk.Box):
             retry.connect("clicked", lambda *_: self.agent and self.agent.request("mcp_reconnect", {"serverName": name}, lambda _r: self._show_mcp(popover)))
             row.add_suffix(retry)
         switch = Gtk.Switch(active=state != "disabled", valign=Gtk.Align.CENTER, tooltip_text=f"Enable {name}")
-        switch.connect("notify::active", lambda sw, _p: self.agent and self.agent.request("mcp_toggle", {"serverName": name, "enabled": sw.get_active()}))
+        # Re-read the real state afterwards, so a refused toggle never leaves the switch lying.
+        switch.connect("notify::active", lambda sw, _p: self.agent and self.agent.request(
+            "mcp_toggle", {"serverName": name, "enabled": sw.get_active()}, lambda _r: self._show_mcp(popover)))
         row.add_suffix(switch)
         return row
 

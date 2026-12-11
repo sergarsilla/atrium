@@ -159,7 +159,10 @@ class UsageMeter(Gtk.Box):
             self.rows[key] = (box, value, bar)
 
     def update(self, data: dict) -> None:
-        limits = (data or {}).get("rate_limits") or {}
+        limits = data.get("rate_limits") if isinstance(data, dict) else None
+        if not isinstance(limits, dict):
+            self.set_visible(False)
+            return
         shown = False
         for key, _label in self.WINDOWS:
             box, value, bar = self.rows[key]
@@ -167,7 +170,11 @@ class UsageMeter(Gtk.Box):
             if not isinstance(window, dict) or window.get("utilization") is None:
                 box.set_visible(False)
                 continue
-            used = float(window.get("utilization_precise") or window.get("utilization") or 0)
+            try:
+                used = float(window.get("utilization_precise") or window.get("utilization") or 0)
+            except (TypeError, ValueError):
+                box.set_visible(False)
+                continue
             bar.set_value(min(100.0, used))
             value.set_label(f"{used:.0f}%")
             resets = window.get("resets_at")
@@ -196,10 +203,12 @@ class Sidebar(Gtk.Box):
         self.state = state
         self.sessions: list[Session] = []
         self.status: dict[str, str] = {}
-        self.expanded = set(state["expanded"])
-        self.starred = set(state["starred"])
-        self.archived = set(state["archived"])
-        self.titles: dict[str, str] = dict(state["titles"])
+        # state.json is user-editable: keep only well-typed entries.
+        strings = lambda items: {x for x in items if isinstance(x, str)}
+        self.expanded = strings(state["expanded"])
+        self.starred = strings(state["starred"])
+        self.archived = strings(state["archived"])
+        self.titles: dict[str, str] = {k: v for k, v in state["titles"].items() if isinstance(k, str) and isinstance(v, str)}
         self.mode = state["sidebar_mode"] if state["sidebar_mode"] in ("recent", "projects") else "recent"
         self.show_all: set[str] = set()
         self.show_archived = False
@@ -279,7 +288,7 @@ class Sidebar(Gtk.Box):
         self.rebuild(force=True)
 
     def rename(self, session_id: str, title: str) -> None:
-        title = " ".join(title.split())[:120]
+        title = " ".join("".join(c for c in title if c.isprintable() or c.isspace()).split())[:120]
         if title:
             self.titles[session_id] = title
         else:

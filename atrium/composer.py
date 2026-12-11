@@ -28,7 +28,7 @@ def project_files(root: str) -> list[str]:
     try:
         out = subprocess.run(
             # Repo-local config must not be able to run anything (fsmonitor, hooks).
-            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", root,
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", root,
              "ls-files", "--cached", "--others", "--exclude-standard"],
             capture_output=True, timeout=5, check=True,
         ).stdout.decode(errors="replace")
@@ -131,6 +131,9 @@ class Composer(Gtk.Box):
         self.context = Gtk.Box(spacing=6, visible=False, valign=Gtk.Align.CENTER)
         self.context_bar = Gtk.LevelBar(min_value=0, max_value=1, valign=Gtk.Align.CENTER, width_request=36)
         self.context_bar.add_css_class("context-meter")
+        self.context_bar.add_offset_value("low", 0.6)
+        self.context_bar.add_offset_value("high", 0.85)
+        self.context_bar.add_offset_value("full", 1.0)
         self.context_label = Gtk.Label()
         self.context_label.add_css_class("meta")
         self.context.append(self.context_bar)

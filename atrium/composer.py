@@ -60,6 +60,7 @@ class Composer(Gtk.Box):
         "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "model-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "mcp-opened": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
     }
 
     def __init__(self, cwd: str):
@@ -124,6 +125,25 @@ class Composer(Gtk.Box):
         self.mode_drop.connect("notify::selected", self._on_mode_selected)
         bar.append(self.mode_drop)
 
+        bar.append(Gtk.Box(hexpand=True))
+
+        # Context window in use, filled after each turn from the CLI's own accounting.
+        self.context = Gtk.Box(spacing=6, visible=False, valign=Gtk.Align.CENTER)
+        self.context_bar = Gtk.LevelBar(min_value=0, max_value=1, valign=Gtk.Align.CENTER, width_request=36)
+        self.context_bar.add_css_class("context-meter")
+        self.context_label = Gtk.Label()
+        self.context_label.add_css_class("meta")
+        self.context.append(self.context_bar)
+        self.context.append(self.context_label)
+        bar.append(self.context)
+
+        self.mcp_popover = Gtk.Popover()
+        self.mcp_button = Gtk.MenuButton(icon_name="network-server-symbolic", tooltip_text="MCP servers", popover=self.mcp_popover)
+        self.mcp_button.add_css_class("flat")
+        self.mcp_button.update_property([Gtk.AccessibleProperty.LABEL], ["MCP servers"])
+        self.mcp_popover.connect("show", lambda p: self.emit("mcp-opened", p))
+        bar.append(self.mcp_button)
+
         self.model_list = Gtk.StringList.new(["Model"])
         self.model_drop = Gtk.DropDown(model=self.model_list, tooltip_text="Model")
         self.model_drop.add_css_class("flat")
@@ -131,14 +151,7 @@ class Composer(Gtk.Box):
         self.model_drop.connect("notify::selected", self._on_model_selected)
         bar.append(self.model_drop)
 
-        bar.append(Gtk.Box(hexpand=True))
-        self.hint = Gtk.Label()
-        self.hint.add_css_class("caption")
-        self.hint.add_css_class("dim-label")
-        bar.append(self.hint)
-
         self.send = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Send (Enter)")
-        self.send.add_css_class("circular")
         self.send.add_css_class("suggested-action")
         self.send.add_css_class("send-button")
         self.send.connect("clicked", lambda *_: self._on_send_clicked())
@@ -180,8 +193,16 @@ class Composer(Gtk.Box):
             self.mode_drop.set_selected(index)
             self._syncing = False
 
-    def set_hint(self, text: str) -> None:
-        self.hint.set_label(text)
+    def set_context(self, used: int, total: int) -> None:
+        if total <= 0:
+            self.context.set_visible(False)
+            return
+        share = min(1.0, used / total)
+        self.context_bar.set_value(share)
+        self.context_label.set_label(f"{round(share * 100)}%")
+        self.context.set_tooltip_text(f"Context in use: {used:,} of {total:,} tokens")
+        self.context.update_property([Gtk.AccessibleProperty.LABEL], [f"Context {round(share * 100)} percent used"])
+        self.context.set_visible(True)
 
     def focus(self) -> None:
         self.text.grab_focus()

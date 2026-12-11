@@ -1,6 +1,6 @@
 /* Dark variant of the Atrium palette; loaded on top of style.css while libadwaita is dark. */
 :root {
-  --atrium-roof: oklch(0.62 0.14 282);
+  --atrium-roof: oklch(0.62 0.02 75);
   --atrium-light: oklch(0.80 0.13 68);
   --atrium-light-soft: oklch(0.80 0.13 68 / 0.14);
 
@@ -8,12 +8,12 @@
   --accent-fg-color: oklch(0.22 0.05 55);
   --accent-color: oklch(0.83 0.12 70);
 
-  --window-bg-color: oklch(0.195 0.012 282);
-  --view-bg-color: oklch(0.195 0.012 282);
-  --headerbar-bg-color: oklch(0.215 0.014 282);
-  --sidebar-bg-color: oklch(0.225 0.03 282);
-  --secondary-sidebar-bg-color: oklch(0.225 0.03 282);
-  --card-bg-color: oklch(0.245 0.018 282);
-  --popover-bg-color: oklch(0.265 0.02 282);
-  --dialog-bg-color: oklch(0.245 0.02 282);
+  --window-bg-color: oklch(0.225 0.004 75);
+  --view-bg-color: oklch(0.225 0.004 75);
+  --headerbar-bg-color: oklch(0.225 0.004 75);
+  --sidebar-bg-color: oklch(0.195 0.004 75);
+  --secondary-sidebar-bg-color: oklch(0.195 0.004 75);
+  --card-bg-color: oklch(0.26 0.005 75);
+  --popover-bg-color: oklch(0.27 0.005 75);
+  --dialog-bg-color: oklch(0.26 0.005 75);
 }

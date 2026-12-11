@@ -55,7 +55,7 @@ def inline_markup(children) -> str:
         elif kind == "text":
             out.append(escape(tok.content))
         elif kind == "code_inline":
-            out.append(f'<span font_family="monospace" background="#80808033">{escape(tok.content)}</span>')
+            out.append(f'<span font_family="monospace" size="90%" background="#7f7f7f" bgalpha="16%">{escape(tok.content)}</span>')
         elif kind == "link_open":
             href = tok.attrGet("href") or ""
             closer = "</a>" if is_safe_link(href) else "</u>"

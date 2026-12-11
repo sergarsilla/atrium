@@ -1,12 +1,12 @@
 /*
  * Atrium visual system.
- * Indigo shell (the roof in the icon), warm amber light for activity and the primary
- * action (the lit opening), serif for reading replies, monospace for technical data.
+ * Warm graphite neutrals in the spirit of the Claude app, Atrium's own amber for the
+ * primary action and for activity, serif for reading replies, monospace for technical data.
  * Requires GTK 4.16+ / libadwaita 1.6+ (CSS variables, oklch). Dark values live in dark.css.
  */
 
 :root {
-  --atrium-roof: oklch(0.52 0.15 282);
+  --atrium-roof: oklch(0.50 0.02 75);
   --atrium-light: oklch(0.74 0.15 62);
   --atrium-light-soft: oklch(0.74 0.15 62 / 0.16);
 
@@ -14,12 +14,12 @@
   --accent-fg-color: oklch(0.22 0.05 55);
   --accent-color: oklch(0.52 0.13 55);
 
-  --window-bg-color: oklch(0.985 0.003 282);
-  --view-bg-color: oklch(0.995 0.002 282);
-  --headerbar-bg-color: oklch(0.985 0.003 282);
-  --sidebar-bg-color: oklch(0.952 0.014 282);
-  --secondary-sidebar-bg-color: oklch(0.952 0.014 282);
-  --card-bg-color: oklch(1 0 0);
+  --window-bg-color: oklch(0.982 0.002 85);
+  --view-bg-color: oklch(0.982 0.002 85);
+  --headerbar-bg-color: oklch(0.982 0.002 85);
+  --sidebar-bg-color: oklch(0.955 0.006 85);
+  --secondary-sidebar-bg-color: oklch(0.955 0.006 85);
+  --card-bg-color: oklch(0.995 0.002 85);
 
   --reading-font: "IBM Plex Serif", "Source Serif 4", "Noto Serif", "DejaVu Serif", serif;
 }
@@ -70,15 +70,16 @@
 
 /* ---- chat feed ---- */
 .feed { padding: 28px 24px 36px 24px; }
-.assistant-text label { font-size: 1.06em; line-height: 1.55; }
+.assistant-text label { font-size: 1.06em; line-height: 1.5; }
 .assistant-text .md-heading { font-family: inherit; }
 .markdown .md-heading { margin-top: 8px; }
 .markdown .md-marker { min-width: 18px; color: alpha(currentColor, 0.55); }
 .md-quote { background: alpha(currentColor, 0.045); border-radius: 10px; padding: 10px 14px; }
 
 .user-bubble {
-  background: alpha(var(--atrium-roof), 0.14);
-  border-radius: 16px 16px 4px 16px;
+  background: alpha(currentColor, 0.06);
+  border: 1px solid alpha(currentColor, 0.07);
+  border-radius: 14px;
   padding: 10px 16px;
   margin-left: 72px;
 }
@@ -110,7 +111,7 @@ image.success { color: var(--success-color); }
 image.error { color: var(--error-color); }
 
 .turn-footer { margin-top: -6px; }
-.notice { border-radius: 10px; padding: 10px 14px; background: alpha(var(--atrium-roof), 0.10); }
+.notice { border-radius: 10px; padding: 10px 14px; background: alpha(currentColor, 0.06); }
 .notice.error { background: alpha(var(--error-bg-color), 0.14); }
 .notice.warning { background: var(--atrium-light-soft); }
 
@@ -133,7 +134,7 @@ image.error { color: var(--error-color); }
 }
 .composer-text, .composer-text text { background: transparent; font-size: 1.02em; }
 .composer dropdown > button { min-height: 28px; padding: 0 8px; font-size: 0.9em; }
-.send-button { min-width: 34px; min-height: 34px; }
+.send-button { min-width: 32px; min-height: 32px; border-radius: 9px; padding: 0; }
 
 .prompt-card {
   background: var(--card-bg-color);
@@ -145,6 +146,28 @@ image.error { color: var(--error-color); }
 .prompt-target { padding: 8px 12px; border-radius: 8px; background: alpha(currentColor, 0.05); }
 
 /* ---- chat start ---- */
-.context-action { border-radius: 10px; padding: 8px 14px; font-weight: normal; }
 
 vte-terminal { padding: 6px 10px; }
+
+.start-title { font-family: var(--reading-font); font-size: 2.1em; font-weight: 400; }
+.chat-start .composer { padding: 16px 14px 10px 16px; }
+.chat-start .composer-text { min-height: 52px; }
+button.context-action {
+  border-radius: 999px;
+  padding: 6px 14px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.14);
+}
+button.context-action:hover { background: alpha(currentColor, 0.06); }
+
+/* ---- sidebar organisation ---- */
+.navigation-sidebar > row.section-row { margin-top: 10px; min-height: 24px; padding-top: 0; padding-bottom: 0; }
+.section-caption { font-size: 0.82em; font-weight: 700; color: alpha(currentColor, 0.6); }
+button.new-session { padding: 8px 10px; border-radius: 10px; font-weight: 600; }
+.star-mark { color: var(--atrium-light); -gtk-icon-size: 12px; }
+.usage-meter { padding: 10px 14px 14px 14px; border-top: 1px solid alpha(currentColor, 0.08); }
+.usage-meter levelbar block.filled { background: var(--atrium-roof); }
+.usage-meter levelbar block.filled.high { background: var(--atrium-light); }
+.usage-meter levelbar block.filled.full { background: var(--error-color); }
+.context-meter block.filled { background: var(--atrium-roof); }
+.status-mark.healthy { background: var(--success-color); }

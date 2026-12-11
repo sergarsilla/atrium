@@ -39,25 +39,23 @@ class ProjectStart(Gtk.Box):
     }
 
     def __init__(self, cwd: str, previous=None):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=72, halign=Gtk.Align.START)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER)
         self.cwd = cwd
         name = os.path.basename(cwd.rstrip(os.sep)) or cwd
 
-        header = Gtk.Box(spacing=14)
-        header.append(avatar(name, 52))
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
-        title = Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        title.add_css_class("home-title")
-        text.append(title)
-        self.facts = Gtk.Box(spacing=14)
+        header = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER)
+        header.append(avatar(name, 40))
+        title = Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END)
+        title.add_css_class("start-title")
+        header.append(title)
+        self.append(header)
+        self.facts = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER)
         path = Gtk.Label(label=display_path(cwd), xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
         path.add_css_class("meta")
         self.facts.append(path)
-        text.append(self.facts)
-        header.append(text)
-        self.append(header)
+        self.append(self.facts)
 
-        self.actions = Gtk.Box(spacing=8, margin_top=6)
+        self.actions = Gtk.Box(spacing=8)
         self.append(self.actions)
         self._previous = previous
         threading.Thread(target=lambda: GLib.idle_add(self._show_state, repo_state(cwd)), daemon=True).start()

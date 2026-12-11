@@ -107,15 +107,17 @@ class ChatView(Gtk.Box):
         adjustment = self.scroller.get_vadjustment()
         adjustment.connect("value-changed", self._on_scrolled)
         adjustment.connect("notify::upper", self._on_content_grew)
-        self.append(self.scroller)
 
         previous = next((s for s in app.index_snapshot() if s.cwd == cwd and s.id != session_id), None)
         self.empty = ProjectStart(cwd, previous)
         self.empty.connect("insert", lambda _p, text: self.composer.insert_text(text))
         self.empty.connect("open-session", lambda _p, sid: self.emit("request", "open-session", sid))
 
+        # The dock (tasks, status, prompts, composer) sits centred under the project
+        # heading in an empty chat, like the Claude app, and drops to the bottom once
+        # the conversation starts.
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        bottom.add_css_class("chat-bottom")
+        self.dock = bottom
         self.todos = TodoPanel()
         bottom.append(self.todos)
 
@@ -144,9 +146,30 @@ class ChatView(Gtk.Box):
         self.composer.connect("stop", lambda *_: self.interrupt())
         self.composer.connect("mode-changed", lambda _c, mode: self._set_mode(mode))
         self.composer.connect("model-changed", lambda _c, model: self.agent and self.agent.set_model(None if model == "default" else model))
+        self.composer.connect("mcp-opened", lambda _c, popover: self._show_mcp(popover))
         bottom.append(self.composer)
 
-        self.append(Adw.Clamp(maximum_size=860, tightening_threshold=640, child=bottom))
+        self.bottom_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.bottom_slot.add_css_class("chat-bottom")
+        chat_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        chat_page.append(self.scroller)
+        chat_page.append(Adw.Clamp(maximum_size=860, tightening_threshold=640, child=self.bottom_slot))
+
+        start_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22, valign=Gtk.Align.CENTER, margin_bottom=48)
+        start_column.add_css_class("chat-start")
+        start_column.append(self.empty)
+        self.start_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        start_column.append(self.start_slot)
+        self.empty.remove(self.empty.actions)
+        self.empty.actions.set_halign(Gtk.Align.CENTER)
+        start_column.append(self.empty.actions)
+        start_page = Adw.Clamp(maximum_size=760, tightening_threshold=560, child=start_column, margin_start=16, margin_end=16)
+
+        self.pages = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=180)
+        self.pages.add_named(chat_page, "chat")
+        self.pages.add_named(start_page, "start")
+        self.append(self.pages)
+        self._place_dock(start=False)
 
     # ---- view interface -------------------------------------------------
 
@@ -290,6 +313,7 @@ class ChatView(Gtk.Box):
         if mode:
             self.permission_mode = mode
             self.composer.set_mode(mode)
+        self._refresh_meters()
 
     def _model_arg(self) -> str | None:
         """The model forced through extra arguments, so the picker never shows the wrong one."""
@@ -371,11 +395,15 @@ class ChatView(Gtk.Box):
             self._render_assistant_blocks(message, None, final=True)
 
     def _show_empty(self, show: bool) -> None:
-        parent = self.empty.get_parent()
-        if show and not parent:
-            self.feed.append(self.empty)
-        elif not show and parent:
-            self.feed.remove(self.empty)
+        self._place_dock(start=show)
+
+    def _place_dock(self, start: bool) -> None:
+        target = self.start_slot if start else self.bottom_slot
+        if self.dock.get_parent() is not target:
+            if self.dock.get_parent():
+                self.dock.get_parent().remove(self.dock)
+            target.append(self.dock)
+        self.pages.set_visible_child_name("start" if start else "chat")
 
     # ---- live events ----------------------------------------------------
 
@@ -530,8 +558,79 @@ class ChatView(Gtk.Box):
             if not card.done:
                 card.status.set_visible_child_name("cancelled")
                 card.done = True
+        self._refresh_meters()
         self.emit("finished-turn")
         self.emit("changed")
+
+    # ---- meters and MCP ------------------------------------------------
+
+    def _refresh_meters(self) -> None:
+        """Context and plan usage, straight from the CLI's own accounting."""
+        if not self.agent or not self.running:
+            return
+
+        def context(data):
+            if isinstance(data, dict):
+                self.composer.set_context(int(data.get("totalTokens") or 0), int(data.get("maxTokens") or 0))
+
+        def usage(data):
+            if isinstance(data, dict):
+                self.app.update_usage(data)
+
+        self.agent.request("get_context_usage", {}, context)
+        self.agent.request("get_usage", {}, usage)
+
+    def _show_mcp(self, popover: Gtk.Popover) -> None:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=10, margin_bottom=10, margin_start=10, margin_end=10)
+        title = Gtk.Label(label="MCP servers", xalign=0)
+        title.add_css_class("heading")
+        box.append(title)
+        status = Gtk.Label(label="Loading", xalign=0)
+        status.add_css_class("dim-label")
+        box.append(status)
+        popover.set_child(box)
+        if not self.agent or not self.running:
+            status.set_label("Claude Code is not running in this tab.")
+            return
+
+        def render(data):
+            servers = (data or {}).get("mcpServers") or []
+            box.remove(status)
+            if not servers:
+                box.append(Gtk.Label(label="No MCP servers configured.", xalign=0))
+                return
+            listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            listbox.add_css_class("boxed-list")
+            for server in servers:
+                listbox.append(self._mcp_row(server, popover))
+            scroller = Gtk.ScrolledWindow(child=listbox, propagate_natural_height=True, max_content_height=420, width_request=360)
+            scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            box.append(scroller)
+            hint = Gtk.Label(label="Servers that need sign-in are authenticated with /mcp in the terminal view.", xalign=0, wrap=True, max_width_chars=44)
+            hint.add_css_class("caption")
+            hint.add_css_class("dim-label")
+            box.append(hint)
+
+        self.agent.request("mcp_status", {}, render)
+
+    def _mcp_row(self, server: dict, popover: Gtk.Popover) -> Gtk.Widget:
+        name = str(server.get("name", ""))
+        state = str(server.get("status", "unknown"))
+        row = Adw.ActionRow(title=GLib.markup_escape_text(name), subtitle=state.replace("-", " "))
+        row.set_title_lines(1)
+        mark = Gtk.Box(valign=Gtk.Align.CENTER)
+        mark.add_css_class("status-mark")
+        mark.add_css_class({"connected": "healthy", "pending": "busy"}.get(state, "attention" if state in ("failed", "needs-auth") else "open"))
+        row.add_prefix(mark)
+        if state == "failed":
+            retry = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Reconnect {name}")
+            retry.add_css_class("flat")
+            retry.connect("clicked", lambda *_: self.agent and self.agent.request("mcp_reconnect", {"serverName": name}, lambda _r: self._show_mcp(popover)))
+            row.add_suffix(retry)
+        switch = Gtk.Switch(active=state != "disabled", valign=Gtk.Align.CENTER, tooltip_text=f"Enable {name}")
+        switch.connect("notify::active", lambda sw, _p: self.agent and self.agent.request("mcp_toggle", {"serverName": name, "enabled": sw.get_active()}))
+        row.add_suffix(switch)
+        return row
 
     # ---- user actions ---------------------------------------------------
 

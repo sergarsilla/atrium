@@ -10,7 +10,6 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from . import markdown
 from .home import HomePage
-from .sidebar import relative_time
 from .tab import SessionTab
 from .sessions import find_transcript
 from .sidebar import Sidebar, display_path
@@ -46,7 +45,8 @@ class Window(Adw.ApplicationWindow):
     # ---- layout ---------------------------------------------------------
 
     def _build(self) -> None:
-        self.sidebar = Sidebar(self.state["expanded"])
+        self.sidebar = Sidebar(self.state)
+        self.sidebar.connect("changed", lambda *_: self._apply_titles())
         self.sidebar.connect("open-session", lambda _s, sid: self.open_session(sid))
         self.sidebar.connect("new-in-folder", lambda _s, cwd: self.new_session(cwd))
         self.sidebar.connect("session-menu", self._on_session_menu)
@@ -84,8 +84,7 @@ class Window(Adw.ApplicationWindow):
         self.view_button.set_action_name("win.toggle-view")
         content_header.pack_end(self.view_button)
 
-        empty = HomePage(relative_time, display_path)
-        empty.connect("open-session", lambda _h, sid: self.open_session(sid))
+        empty = HomePage(display_path)
         empty.connect("new-in-folder", lambda _h, cwd: self.new_session(cwd))
         self.home = empty
 
@@ -135,6 +134,10 @@ class Window(Adw.ApplicationWindow):
             "reveal-session": lambda sid: self._open_folder(self._session_cwd(sid)),
             "copy-session-id": lambda sid: self.get_clipboard().set(sid),
             "copy-resume-command": lambda sid: self._copy_resume(sid),
+            "star-session": lambda sid: self.sidebar.toggle_star(sid),
+            "archive-session": lambda sid: self.sidebar.toggle_archive(sid),
+            "rename-session": lambda sid: self._rename_session(sid),
+            "trash-session": lambda sid: self._trash_session(sid),
         }
         for name, callback in targeted.items():
             action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
@@ -406,7 +409,6 @@ class Window(Adw.ApplicationWindow):
         selected = self.tab_view.get_selected_page()
         self.state["tabs"] = tabs
         self.state["active"] = selected.get_child().session_id if selected else None
-        self.state["expanded"] = sorted(self.sidebar.expanded)
         self.state.save()
 
     def _save_window(self) -> None:
@@ -432,13 +434,18 @@ class Window(Adw.ApplicationWindow):
     def _apply_scan(self, sessions):
         self._scanning = False
         self.sidebar.set_sessions(sessions)
-        self.home.set_sessions(sessions)
-        titles = {s.id: s.title for s in sessions}
+        self._apply_titles()
+        return GLib.SOURCE_REMOVE
+
+    def _apply_titles(self) -> None:
+        sessions = self.sidebar.sessions
+        archived = self.sidebar.archived
+        self.home.set_sessions([s for s in sessions if s.id not in archived])
+        titles = {s.id: self.sidebar.title_of(s) for s in sessions}
         for sid, tab in self.pages.items():
             page = tab.get_child()
             if page.kind == "chat" and titles.get(sid):
                 page.set_title(titles[sid])
-        return GLib.SOURCE_REMOVE
 
     def _tick(self) -> bool:
         self.refresh()
@@ -495,12 +502,29 @@ class Window(Adw.ApplicationWindow):
             item.set_action_and_target_value(f"win.{action}", target)
             main.append_item(item)
         menu.append_section(None, main)
+        organise = Gio.Menu()
+        starred = session_id in self.sidebar.starred
+        archived = session_id in self.sidebar.archived
+        for label, action in (
+            ("Unstar" if starred else "Star", "star-session"),
+            ("Rename…", "rename-session"),
+            ("Unarchive" if archived else "Archive", "archive-session"),
+        ):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value(f"win.{action}", target)
+            organise.append_item(item)
+        menu.append_section(None, organise)
         extra = Gio.Menu()
         for label, action in (("Open Folder", "reveal-session"), ("Copy Resume Command", "copy-resume-command"), ("Copy Session ID", "copy-session-id")):
             item = Gio.MenuItem.new(label, None)
             item.set_action_and_target_value(f"win.{action}", target)
             extra.append_item(item)
         menu.append_section(None, extra)
+        danger = Gio.Menu()
+        item = Gio.MenuItem.new("Move to Trash…", None)
+        item.set_action_and_target_value("win.trash-session", target)
+        danger.append_item(item)
+        menu.append_section(None, danger)
         popover = Gtk.PopoverMenu.new_from_model(menu)
         popover.set_parent(widget)
         popover.set_has_arrow(False)
@@ -509,6 +533,66 @@ class Window(Adw.ApplicationWindow):
         popover.set_pointing_to(rect)
         popover.connect("closed", lambda p: GLib.idle_add(p.unparent))
         popover.popup()
+
+    def _rename_session(self, session_id: str) -> None:
+        session = self.sidebar.session(session_id)
+        if not session:
+            return
+        entry = Gtk.Entry(text=self.sidebar.title_of(session), activates_default=True)
+        dialog = Adw.AlertDialog(heading="Rename Session", body="Leave it empty to go back to Claude's title.")
+        dialog.set_extra_child(entry)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("rename", "Rename")
+        dialog.set_response_appearance("rename", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("rename")
+        dialog.set_close_response("cancel")
+
+        def done(_d, response):
+            if response != "rename":
+                return
+            title = entry.get_text().strip()
+            self.sidebar.rename(session_id, title)
+            tab = self.pages.get(session_id)
+            agent = getattr(tab.get_child().view, "agent", None) if tab else None
+            if title and agent and agent.running:
+                # Persist it in Claude Code too, so the terminal and other tools show it.
+                agent.request("rename_session", {"title": title, "source": "host", "session_id": session_id})
+
+        dialog.connect("response", done)
+        dialog.present(self)
+        entry.grab_focus()
+
+    def _trash_session(self, session_id: str) -> None:
+        session = self.sidebar.session(session_id)
+        if not session:
+            return
+        if session_id in self.pages:
+            toast = Adw.AlertDialog(heading="Close the tab first", body="This session is open. Close its tab, then move it to the trash.")
+            toast.add_response("ok", "OK")
+            toast.present(self)
+            return
+
+        def trash():
+            transcript = Gio.File.new_for_path(session.path)
+            folder = Gio.File.new_for_path(os.path.join(os.path.dirname(session.path), session_id))
+            try:
+                transcript.trash(None)
+                if folder.query_exists(None):
+                    folder.trash(None)
+            except GLib.Error as error:
+                failed = Adw.AlertDialog(heading="Could not move to trash", body=error.message)
+                failed.add_response("ok", "OK")
+                failed.present(self)
+                return
+            self.sidebar.forget(session_id)
+            self.refresh()
+
+        self._confirm(
+            "Move this session to the trash?",
+            f"“{self.sidebar.title_of(session)}” is moved to your desktop trash, where you can still restore it.",
+            "Move to Trash",
+            trash,
+        )
 
     def focus_session(self, session_id: str) -> None:
         tab = self.pages.get(session_id)

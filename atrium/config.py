@@ -35,6 +35,10 @@ DEFAULT_STATE = {
     "expanded": [],
     "last_folder": "",
     "trusted": [],
+    "starred": [],
+    "archived": [],
+    "titles": {},
+    "sidebar_mode": "recent",
 }
 
 

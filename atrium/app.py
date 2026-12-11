@@ -92,6 +92,10 @@ class Application(Adw.Application):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
+    def update_usage(self, data: dict) -> None:
+        if self.window:
+            self.window.sidebar.set_usage(data)
+
     def index_snapshot(self) -> list:
         """Sessions as last shown in the sidebar (no disk access)."""
         return list(self.window.sidebar.sessions) if self.window else []

@@ -1,4 +1,4 @@
-"""Start page shown when no tab is open: recent sessions and projects, nothing else."""
+"""Start page shown when no tab is open: start new work in a folder or a known project."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from gi.repository import Adw, GObject, Gtk, Pango
 from . import APP_ID
 
 AVATAR_COLORS = 9
-RECENT_SESSIONS = 6
 PROJECTS = 8
 
 
@@ -52,13 +51,11 @@ def _row(lead: Gtk.Widget, title: str, meta: list[str], trail_icon: str) -> Gtk.
 
 class HomePage(Gtk.ScrolledWindow):
     __gsignals__ = {
-        "open-session": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "new-in-folder": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
-    def __init__(self, relative_time, display_path):
+    def __init__(self, display_path):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self._relative_time = relative_time
         self._display_path = display_path
         self._signature = None
 
@@ -76,9 +73,6 @@ class HomePage(Gtk.ScrolledWindow):
         top.append(start)
         column.append(top)
 
-        self.recent = self._list(lambda row: self.emit("open-session", row.session_id))
-        self.recent_section = self._section("Continue", self.recent)
-        column.append(self.recent_section)
 
         self.projects = self._list(lambda row: self.emit("new-in-folder", row.cwd))
         self.projects_section = self._section("Start in a project", self.projects)
@@ -106,19 +100,10 @@ class HomePage(Gtk.ScrolledWindow):
             listbox.remove(row)
 
     def set_sessions(self, sessions) -> None:
-        signature = tuple((s.id, s.title, int(s.mtime // 60)) for s in sessions[:60])
+        signature = (tuple(dict.fromkeys(s.cwd for s in sessions)), len(sessions))
         if signature == self._signature:
             return
         self._signature = signature
-
-        self._clear(self.recent)
-        for session in sessions[:RECENT_SESSIONS]:
-            name = os.path.basename(session.cwd.rstrip(os.sep)) or session.cwd
-            row = _row(avatar(name, 30), session.title, [name, self._relative_time(session.mtime)], "go-next-symbolic")
-            row.session_id = session.id
-            row.update_property([Gtk.AccessibleProperty.LABEL], [f"Continue {session.title} in {name}"])
-            self.recent.append(row)
-        self.recent_section.set_visible(bool(sessions))
 
         self._clear(self.projects)
         groups: OrderedDict[str, list] = OrderedDict()

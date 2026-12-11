@@ -18,7 +18,7 @@ mise, asdf, nvm and similar are found even when Atrium is started from the app m
 
 ## Install
 
-Requirements: Python 3.10+, PyGObject, GTK 4, libadwaita 1.5+, VTE for GTK 4 and Claude Code.
+Requirements: Python 3.11+, PyGObject, GTK 4, libadwaita 1.5+, VTE for GTK 4 and Claude Code.
 
 ```sh
 ./install.sh            # installs to ~/.local

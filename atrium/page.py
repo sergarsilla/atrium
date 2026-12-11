@@ -9,17 +9,23 @@ import signal
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, Vte
 
+from .markdown import is_safe_link
 from .palette import palette_for
 from .sessions import find_transcript
 
 PCRE2_MULTILINE = 0x00000400
-URL_PATTERN = r"(https?|file)://[^\s<>\"'`]+[^\s<>\"'`.,;:!?)\]]"
+URL_PATTERN = r"https?://[^\s<>\"'`]+[^\s<>\"'`.,;:!?)\]]"
 
 # Claude Code prefixes the terminal title with an animated glyph while it works
 # and with a static one when it waits for input.
 IDLE_GLYPHS = ("✳",)
 
 log = logging.getLogger(__name__)
+
+
+def clean_title(text: str) -> str:
+    printable = "".join(ch for ch in text if ch.isprintable()).strip()
+    return printable[:120]
 
 
 class TerminalView(Gtk.Box):
@@ -125,7 +131,7 @@ class TerminalView(Gtk.Box):
             argv += ["--resume", self.session_id]
         extra = self.app.settings["extra_args"].strip()
         if extra:
-            argv += shlex.split(extra)
+            argv += shlex.split(extra)  # ValueError is handled by the caller
         return argv
 
     def _spawn(self) -> None:
@@ -136,11 +142,16 @@ class TerminalView(Gtk.Box):
         if not os.path.isdir(self.cwd):
             self._show_error(f"Folder no longer exists: {self.cwd}", None)
             return
+        try:
+            argv = self._argv(claude)
+        except ValueError:
+            self._show_error("The extra arguments in Preferences have unbalanced quotes.", "Retry")
+            return
         self.banner.set_revealed(False)
         self.terminal.spawn_async(
             Vte.PtyFlags.DEFAULT,
             self.cwd,
-            self._argv(claude),
+            argv,
             self.app.environment.envv(),
             GLib.SpawnFlags.DEFAULT,
             None,
@@ -212,7 +223,7 @@ class TerminalView(Gtk.Box):
         glyph, _, rest = text.partition(" ")
         has_glyph = len(glyph) == 1 and not glyph.isalnum()
         if has_glyph and rest.strip():
-            self.title = rest.strip()
+            self.title = clean_title(rest)
         was_busy = self.busy
         self.busy = has_glyph and glyph not in IDLE_GLYPHS
         if was_busy and not self.busy:
@@ -278,7 +289,8 @@ class TerminalView(Gtk.Box):
         popover.popup()
 
     def _open_uri(self, uri: str | None) -> None:
-        if uri:
+        # Terminal output is untrusted (OSC 8 links can point anywhere): web links only.
+        if uri and is_safe_link(uri):
             Gtk.UriLauncher.new(uri).launch(self.get_root(), None, None, None)
 
     def _copy_text(self, text: str | None) -> None:

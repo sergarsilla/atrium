@@ -10,7 +10,12 @@ from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango
 from . import markdown
 
 RENDER_THROTTLE_MS = 70
+RENDER_THROTTLE_MAX_MS = 900
 PREVIEW_LINES = 18
+MAX_RESULT_CHARS = 100_000
+# Ignore key/button activation right after a prompt appears, so keystrokes meant
+# for the composer can never approve an action the user has not seen.
+PROMPT_ARM_MS = 700
 EXT_LANG = {
     ".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "typescript", ".tsx": "tsx",
     ".jsx": "js", ".json": "json", ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".yml": "yaml",
@@ -95,7 +100,9 @@ class MarkdownBlock(Gtk.Box):
     def _schedule(self) -> None:
         if not self._scheduled:
             self._scheduled = True
-            GLib.timeout_add(RENDER_THROTTLE_MS, self._render_scheduled)
+            # Re-rendering is O(length); back off as the text grows.
+            delay = min(RENDER_THROTTLE_MAX_MS, RENDER_THROTTLE_MS + len(self.text) // 40)
+            GLib.timeout_add(delay, self._render_scheduled)
 
     def _render_scheduled(self) -> bool:
         self._scheduled = False
@@ -331,6 +338,8 @@ class ToolCard(Gtk.Box):
         self.done = True
         self.status.set_visible_child_name("error" if is_error else "ok")
         text = result_text(content).strip()
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[:MAX_RESULT_CHARS] + f"\n… ({len(text) - MAX_RESULT_CHARS:,} more characters not shown)"
         child = self.output_slot.get_first_child()
         if child:
             self.output_slot.remove(child)
@@ -428,6 +437,13 @@ class PermissionPrompt(Gtk.Box):
         detail = tool_input_widget(self.tool, self.input, cwd)
         if detail:
             self.append(detail)
+        elif summary:
+            target = Gtk.Label(label=summary, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.CHAR, selectable=True)
+            target.add_css_class("monospace")
+            target.add_css_class("prompt-target")
+            self.append(target)
+        if self.tool == "WebFetch" and self.input.get("prompt"):
+            self.append(caption(self.input["prompt"], "dim-label"))
 
         self.feedback = Gtk.Entry(placeholder_text="Or tell Claude what to do instead, then press Enter")
         self.feedback.connect("activate", lambda *_: self._deny())
@@ -437,10 +453,11 @@ class PermissionPrompt(Gtk.Box):
         deny = Gtk.Button(label="Deny")
         deny.connect("clicked", lambda *_: self._deny())
         buttons.append(deny)
-        always = self._always_label()
+        always = self._always_option()
         if always:
-            session = Gtk.Button(label=always)
-            session.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": self.suggestions}))
+            label, suggestion = always
+            session = Gtk.Button(label=label)
+            session.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": [suggestion]}))
             buttons.append(session)
         self.allow_button = Gtk.Button(label="Allow")
         self.allow_button.add_css_class("suggested-action")
@@ -452,17 +469,23 @@ class PermissionPrompt(Gtk.Box):
         keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
 
-    def _always_label(self) -> str | None:
+    def _always_option(self) -> tuple[str, dict] | None:
+        """The first suggestion we can describe exactly; only that one is ever sent."""
         for suggestion in self.suggestions:
-            if suggestion.get("type") == "setMode" and suggestion.get("mode") == "acceptEdits":
-                return "Allow all edits this session"
-            if suggestion.get("type") == "addRules":
+            kind = suggestion.get("type")
+            where = "this session" if suggestion.get("destination") == "session" else "always"
+            if kind == "setMode" and suggestion.get("mode") == "acceptEdits":
+                return "Allow all edits this session", suggestion
+            if kind == "addRules":
                 rules = suggestion.get("rules") or []
-                content = rules[0].get("ruleContent") if rules else None
-                where = "this session" if suggestion.get("destination") == "session" else "always"
-                return f"Allow {content} {where}" if content else f"Allow {self.tool} {where}"
-            if suggestion.get("type") == "addDirectories":
-                return "Allow this folder"
+                if len(rules) == 1:
+                    content = rules[0].get("ruleContent")
+                    tool = rules[0].get("toolName") or self.tool
+                    return (f"Allow {tool}({content}) {where}" if content else f"Allow {tool} {where}"), suggestion
+            if kind == "addDirectories":
+                dirs = suggestion.get("directories") or []
+                if len(dirs) == 1:
+                    return f"Allow access to {dirs[0]} {where}", suggestion
         return None
 
     def _deny(self) -> None:
@@ -473,13 +496,10 @@ class PermissionPrompt(Gtk.Box):
         if keyval == Gdk.KEY_Escape:
             self._deny()
             return True
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not self.feedback.has_focus():
-            self.emit("decided", "allow", {"input": self.input})
-            return True
         return False
 
     def focus(self) -> None:
-        self.allow_button.grab_focus()
+        focus_safely(self)
 
 
 class QuestionPrompt(Gtk.Box):
@@ -544,8 +564,7 @@ class QuestionPrompt(Gtk.Box):
         self.emit("decided", "allow", {"input": {**self.input, "answers": answers}})
 
     def focus(self) -> None:
-        if self.groups and self.groups[0][1]:
-            self.groups[0][1][0].grab_focus()
+        focus_safely(self)
 
 
 class PlanPrompt(Gtk.Box):
@@ -588,7 +607,21 @@ class PlanPrompt(Gtk.Box):
         self.emit("decided", "deny", {"message": text, "interrupt": False})
 
     def focus(self) -> None:
-        self.approve.grab_focus()
+        focus_safely(self)
+
+
+def focus_safely(card: Gtk.Widget) -> None:
+    """Focus the card itself (not a button) and arm its buttons after a short delay."""
+    card.set_focusable(True)
+    card.grab_focus()
+    card.set_sensitive(False)
+
+    def arm():
+        card.set_sensitive(True)
+        card.grab_focus()
+        return GLib.SOURCE_REMOVE
+
+    GLib.timeout_add(PROMPT_ARM_MS, arm)
 
 
 def texture_from_png(data: bytes) -> Gdk.Texture | None:

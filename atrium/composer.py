@@ -27,7 +27,9 @@ def project_files(root: str) -> list[str]:
     """Prefer git's view of the project (respects .gitignore), fall back to a bounded walk."""
     try:
         out = subprocess.run(
-            ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+            # Repo-local config must not be able to run anything (fsmonitor, hooks).
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", root,
+             "ls-files", "--cached", "--others", "--exclude-standard"],
             capture_output=True, timeout=5, check=True,
         ).stdout.decode(errors="replace")
         files = [line for line in out.splitlines() if line]

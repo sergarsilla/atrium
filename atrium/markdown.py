@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from gi.repository import Adw, GLib, Gtk, GtkSource, Pango
 from markdown_it import MarkdownIt
 
-SAFE_SCHEMES = {"http", "https", "mailto"}
+SAFE_SCHEMES = {"http", "https"}
 
 LANGUAGE_ALIASES = {
     "py": "python3", "python": "python3", "js": "js", "javascript": "js", "jsx": "js",

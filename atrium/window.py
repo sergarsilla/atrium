@@ -23,6 +23,7 @@ class Window(Adw.ApplicationWindow):
         self.pages: dict[str, Adw.TabPage] = {}
         self._scanning = False
         self._closing = False
+        self._restoring = False
 
         self.set_default_size(self.state["width"], self.state["height"])
         if self.state["maximized"]:
@@ -200,6 +201,8 @@ class Window(Adw.ApplicationWindow):
         dialog.select_folder(self, None, done)
 
     def _restore_tabs(self) -> None:
+        # Appending the first tab selects it; only the tab that ends up active may start a process.
+        self._restoring = True
         saved = self.state["tabs"]
         active = self.state["active"]
         root = self.app.projects_root
@@ -209,6 +212,7 @@ class Window(Adw.ApplicationWindow):
                 continue
             mode = "resume" if find_transcript(sid, root) else "new"
             self._make_page(sid, cwd, title, mode, select=False, view=entry.get("view"))
+        self._restoring = False
         target = self.pages.get(active) or (self.tab_view.get_nth_page(0) if self.tab_view.get_n_pages() else None)
         if target:
             self.tab_view.set_selected_page(target)
@@ -218,6 +222,8 @@ class Window(Adw.ApplicationWindow):
 
     def _on_selected_page(self, *_):
         tab = self.tab_view.get_selected_page()
+        if self._restoring:
+            return
         if tab:
             page = tab.get_child()
             page.start()

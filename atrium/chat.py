@@ -15,6 +15,7 @@ from .agent import ClaudeAgent
 from .composer import Composer
 from .sessions import find_transcript
 from .transcript import load_history
+from .trust import is_trusted, project_config
 from .widgets import (
     Divider,
     MarkdownBlock,
@@ -89,6 +90,7 @@ class ChatView(Gtk.Box):
         self._stream_blocks: dict[int, object] = {}
         self._stream_message: str | None = None
         self._prompt = None
+        self._prompt_queue: list[dict] = []
         self._stick = True
         self._tick_source = 0
         self._turn_texts: list[MarkdownBlock] = []
@@ -189,7 +191,14 @@ class ChatView(Gtk.Box):
         if not os.path.isdir(self.cwd):
             self._show_banner(f"Folder no longer exists: {self.cwd}", None)
             return
-        extra = shlex.split(self.app.settings["extra_args"]) if self.app.settings["extra_args"].strip() else []
+        if not is_trusted(self.cwd, self.app.environment.env, self.app.state["trusted"]):
+            self._ask_trust()
+            return
+        try:
+            extra = shlex.split(self.app.settings["extra_args"])
+        except ValueError:
+            self._show_banner("The extra arguments in Preferences have unbalanced quotes.", "Retry")
+            return
         self.agent = ClaudeAgent(claude, self.cwd, self.app.environment.envv(), self._session_args(), extra)
         self.agent.connect("ready", self._on_ready)
         self.agent.connect("event", self._on_event)
@@ -206,6 +215,46 @@ class ChatView(Gtk.Box):
         self.running = True
         self.banner.set_revealed(False)
         self.emit("changed")
+
+    def _ask_trust(self) -> None:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("prompt-card")
+        title = Gtk.Label(label="Do you trust this folder?", xalign=0)
+        title.add_css_class("heading")
+        card.append(title)
+        found = project_config(self.cwd)
+        text = (f"{self.cwd}\n\nClaude Code will read files here and may run hooks and MCP servers "
+                "that the folder defines. Only continue if you trust its contents.")
+        if found:
+            text += "\n\nProject configuration found: " + ", ".join(found)
+        body = Gtk.Label(label=text, xalign=0, wrap=True, selectable=True)
+        card.append(body)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        terminal = Gtk.Button(label="Open in Terminal Instead")
+        terminal.connect("clicked", lambda *_: self.emit("request", "terminal"))
+        trust = Gtk.Button(label="Trust Folder")
+        trust.add_css_class("suggested-action")
+
+        def accept(*_):
+            trusted = list(self.app.state["trusted"])
+            trusted.append(os.path.realpath(self.cwd))
+            self.app.state["trusted"] = trusted
+            self.app.state.save()
+            self._prompt = None
+            self.prompt_slot.remove(card)
+            self.composer.set_visible(True)
+            self._spawn()
+
+        trust.connect("clicked", accept)
+        buttons.append(terminal)
+        buttons.append(trust)
+        card.append(buttons)
+        self._clear_prompt()
+        card.request_id = ""
+        card.focus = lambda: None
+        self._prompt = card
+        self.prompt_slot.append(card)
+        self.composer.set_visible(False)
 
     def restart(self) -> None:
         if self.running:
@@ -228,6 +277,7 @@ class ChatView(Gtk.Box):
     def _on_exited(self, _agent, code: int, stderr: str) -> None:
         self.running = False
         self._set_busy(False)
+        self._prompt_queue.clear()
         self._clear_prompt()
         if code != 0:
             self.feed.append(Notice(f"Claude Code stopped (exit code {code}).", "error", stderr.strip() or None))
@@ -517,6 +567,13 @@ class ChatView(Gtk.Box):
     # ---- permissions ----------------------------------------------------
 
     def _on_permission(self, _agent, request: dict) -> None:
+        # Parallel tool calls can ask at once; answer them one at a time, never drop one.
+        if self._prompt:
+            self._prompt_queue.append(request)
+            return
+        self._show_permission(request)
+
+    def _show_permission(self, request: dict) -> None:
         tool = (request.get("request") or {}).get("tool_name")
         if tool == "AskUserQuestion":
             prompt = QuestionPrompt(request)
@@ -525,7 +582,6 @@ class ChatView(Gtk.Box):
         else:
             prompt = PermissionPrompt(request, self.cwd)
         prompt.connect("decided", self._on_decided)
-        self._clear_prompt()
         self._prompt = prompt
         self.prompt_slot.append(prompt)
         self.composer.set_visible(False)
@@ -543,11 +599,17 @@ class ChatView(Gtk.Box):
                     self.composer.set_mode(permission["mode"])
         else:
             self.agent.deny(prompt.request_id, data.get("message", "Denied"), bool(data.get("interrupt")))
-        self._clear_prompt()
+        self._next_prompt()
 
     def _on_permission_cancelled(self, _agent, request_id: str) -> None:
+        self._prompt_queue = [r for r in self._prompt_queue if r.get("request_id") != request_id]
         if self._prompt and self._prompt.request_id == request_id:
-            self._clear_prompt()
+            self._next_prompt()
+
+    def _next_prompt(self) -> None:
+        self._clear_prompt()
+        if self._prompt_queue:
+            self._show_permission(self._prompt_queue.pop(0))
 
     def _clear_prompt(self) -> None:
         if self._prompt:

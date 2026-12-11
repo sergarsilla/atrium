@@ -3,6 +3,9 @@
 set -euo pipefail
 
 PREFIX="${PREFIX:-$HOME/.local}"
+case "$PREFIX" in
+  *[\'\"\$\`\\]*) echo "PREFIX must not contain quotes, \$, \` or backslashes" >&2; exit 1 ;;
+esac
 SRC="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$PREFIX/share/atrium"
 BIN="$PREFIX/bin/atrium"
@@ -15,7 +18,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   exit 0
 fi
 
-if ! python3 - <<'PY' 2>/dev/null
+if ! python3 -I - <<'PY' 2>/dev/null
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("Vte", "3.91")
 gi.require_version("GtkSource", "5")
@@ -41,11 +44,12 @@ find "$APP_DIR" -name '__pycache__' -prune -exec rm -rf {} +
 
 cat > "$BIN" <<LAUNCHER
 #!/bin/sh
-PYTHONPATH="$APP_DIR\${PYTHONPATH:+:\$PYTHONPATH}" exec python3 -m atrium "\$@"
+# -P: never import modules from the current directory.
+PYTHONPATH='$APP_DIR' exec python3 -P -m atrium "\$@"
 LAUNCHER
 chmod +x "$BIN"
 
-sed "s|@BIN@|$BIN|" "$SRC/data/app.atrium.Atrium.desktop.in" > "$PREFIX/share/applications/app.atrium.Atrium.desktop"
+while IFS= read -r line; do printf '%s\n' "${line//@BIN@/$BIN}"; done < "$SRC/data/app.atrium.Atrium.desktop.in" > "$PREFIX/share/applications/app.atrium.Atrium.desktop"
 cp "$SRC/data/app.atrium.Atrium.svg" "$PREFIX/share/icons/hicolor/scalable/apps/"
 update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true

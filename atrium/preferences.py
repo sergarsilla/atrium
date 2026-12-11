@@ -15,12 +15,22 @@ SHORTCUTS = (
         ("Toggle sidebar", "F9"),
         ("Switch chat / terminal view", "<Control><Shift>e"),
     )),
+    ("Chat", (
+        ("Send", "Return"),
+        ("New line", "<Shift>Return"),
+        ("Stop Claude", "Escape"),
+        ("Cycle permission mode", "<Shift>Tab"),
+        ("Paste image", "<Control>v"),
+        ("Submit answers to a question", "<Control>Return"),
+    )),
     ("Terminal", (
         ("Copy", "<Control><Shift>c"),
-        ("Paste text", "<Control><Shift>v"),
-        ("Paste image", "<Control>v"),
+        ("Paste", "<Control><Shift>v"),
         ("Open link", "<Control>Button1"),
-        ("Zoom in / out / reset", "<Control>plus"),
+    )),
+    ("View", (
+        ("Zoom in / out", "<Control>plus"),
+        ("Reset zoom", "<Control>0"),
     )),
     ("Application", (
         ("Preferences", "<Control>comma"),

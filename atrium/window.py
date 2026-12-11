@@ -8,6 +8,7 @@ import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
+from . import markdown
 from .tab import SessionTab
 from .sessions import find_transcript
 from .sidebar import Sidebar, display_path
@@ -33,7 +34,7 @@ class Window(Adw.ApplicationWindow):
         self._install_actions()
         self.connect("close-request", self._on_close_request)
         self.connect("notify::is-active", self._on_active_changed)
-        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self.apply_appearance())
+        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: (self.apply_appearance(), markdown.refresh_schemes()))
 
         self.refresh()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self._tick)
@@ -76,7 +77,7 @@ class Window(Adw.ApplicationWindow):
         folder_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open Project Folder")
         folder_button.set_action_name("win.open-project-folder")
         content_header.pack_end(folder_button)
-        self.view_button = Gtk.Button(icon_name="utilities-terminal-symbolic", tooltip_text="Switch to Terminal View (Ctrl+Shift+E)")
+        self.view_button = Gtk.Button(icon_name="atrium-terminal-symbolic", tooltip_text="Switch to Terminal View (Ctrl+Shift+E)")
         self.view_button.set_action_name("win.toggle-view")
         content_header.pack_end(self.view_button)
 
@@ -124,7 +125,7 @@ class Window(Adw.ApplicationWindow):
             "zoom-out": lambda *_: self._zoom(-0.1),
             "zoom-reset": lambda *_: self._zoom(None),
             "open-project-folder": lambda *_: self._open_folder(self._current_cwd()),
-            "toggle-view": lambda *_: self._with_page(lambda p: p.switch_view()),
+            "toggle-view": lambda *_: self._with_page(lambda p: self.switch_view(p)),
         }
         for name, callback in simple.items():
             action = Gio.SimpleAction.new(name, None)
@@ -233,11 +234,32 @@ class Window(Adw.ApplicationWindow):
         self._sync_chrome()
         self._save_tabs()
 
-    def _on_page_request(self, page: SessionTab, what: str) -> None:
+    def _on_page_request(self, page: SessionTab, what: str, arg: str) -> None:
         if what == "new-session":
             self.new_session(page.cwd)
         elif what == "terminal":
-            page.switch_view()
+            self.switch_view(page, arg)
+
+    def switch_view(self, page: SessionTab, initial_input: str = "") -> None:
+        if not page.needs_confirm:
+            page.switch_view(initial_input)
+            return
+        self._confirm(
+            "Stop the current turn?",
+            "Claude is still working in this tab. Switching views stops the turn; the conversation is kept.",
+            "Stop and Switch",
+            lambda: page.switch_view(initial_input),
+        )
+
+    def _confirm(self, heading: str, body: str, action: str, callback) -> None:
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("go", action)
+        dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, response: response == "go" and callback())
+        dialog.present(self)
 
     def _on_page_changed(self, page: SessionTab) -> None:
         tab = self.pages.get(page.session_id)
@@ -277,8 +299,10 @@ class Window(Adw.ApplicationWindow):
             page = tab.get_child()
             self.content_title.set_title(page.title)
             chat = page.kind == "chat"
-            self.view_button.set_icon_name("utilities-terminal-symbolic" if chat else "chat-bubbles-text-symbolic")
-            self.view_button.set_tooltip_text(("Switch to Terminal View" if chat else "Switch to Chat View") + " (Ctrl+Shift+E)")
+            self.view_button.set_icon_name("atrium-terminal-symbolic" if chat else "atrium-chat-symbolic")
+            label = "Switch to Terminal View" if chat else "Switch to Chat View"
+            self.view_button.set_tooltip_text(label + " (Ctrl+Shift+E)")
+            self.view_button.update_property([Gtk.AccessibleProperty.LABEL], [label])
             self.view_button.set_visible(True)
             self.content_title.set_subtitle(display_path(page.cwd))
             self.set_title(f"{page.title} — Atrium")
@@ -308,13 +332,14 @@ class Window(Adw.ApplicationWindow):
 
     def _on_close_page(self, view, tab):
         page = tab.get_child()
-        if not page.running:
+        if not page.needs_confirm:
+            page.terminate()
             view.close_page_finish(tab, True)
             return True
 
         dialog = Adw.AlertDialog(
             heading="Stop this session?",
-            body="Claude Code is still running in this tab. The conversation is saved and can be resumed later.",
+            body="Claude is still working or waiting for your answer in this tab. The conversation is saved and can be resumed later.",
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("close", "Stop and Close")
@@ -349,11 +374,13 @@ class Window(Adw.ApplicationWindow):
             return False
         self._save_window()
         running = [t.get_child() for t in self.pages.values() if t.get_child().running]
-        if not running:
+        if not any(page.needs_confirm for page in running):
+            for page in running:
+                page.terminate()
             return False
         dialog = Adw.AlertDialog(
             heading="Quit Atrium?",
-            body=f"{len(running)} Claude Code session(s) are still running. They are saved and will reopen next time.",
+            body="Claude is still working in at least one tab. Sessions are saved and will reopen next time.",
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("quit", "Quit")
@@ -445,6 +472,7 @@ class Window(Adw.ApplicationWindow):
         scale = 1.0 if delta is None else min(3.0, max(0.5, self.app.settings["font_scale"] + delta))
         self.app.settings["font_scale"] = round(scale, 2)
         self.app.settings.save()
+        self.app.apply_zoom()
         self.apply_appearance()
 
     def apply_appearance(self) -> None:

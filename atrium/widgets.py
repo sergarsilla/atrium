@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 
@@ -55,8 +56,8 @@ def result_text(content) -> str:
     return "" if content is None else str(content)
 
 
-def caption(text: str, *css: str) -> Gtk.Label:
-    label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+def caption(text: str, *css: str, wrap: bool = True) -> Gtk.Label:
+    label = Gtk.Label(label=text, xalign=0, wrap=wrap, wrap_mode=Pango.WrapMode.WORD_CHAR)
     label.add_css_class("caption")
     for name in css:
         label.add_css_class(name)
@@ -123,7 +124,7 @@ class ThinkingBlock(Gtk.Box):
         self.add_css_class("thinking")
         self.text = text
         self.expander = Gtk.Expander(label="Thinking…")
-        self.expander.add_css_class("dim-label")
+        self.expander.add_css_class("thinking-expander")
         self.label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
         self.label.add_css_class("thinking-text")
         self.label.set_text(text)
@@ -192,9 +193,7 @@ class TurnFooter(Gtk.Box):
         super().__init__(spacing=6)
         self.add_css_class("turn-footer")
         if reply:
-            copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy reply as Markdown")
-            copy.add_css_class("flat")
-            copy.add_css_class("circular")
+            copy = markdown.icon_button("edit-copy-symbolic", "Copy reply as Markdown")
 
             def do_copy(button):
                 button.get_clipboard().set(reply)
@@ -203,7 +202,7 @@ class TurnFooter(Gtk.Box):
 
             copy.connect("clicked", do_copy)
             self.append(copy)
-        self.append(caption(text, "dim-label"))
+        self.append(caption(text, "dim-label", wrap=False))
 
 
 # ---- tools --------------------------------------------------------------
@@ -243,22 +242,23 @@ def describe_tool(name: str, data: dict, cwd: str) -> tuple[str, str]:
 
 
 def diff_text(old: str, new: str) -> str:
-    lines = [f"-{line}" for line in (old or "").splitlines()]
-    lines += [f"+{line}" for line in (new or "").splitlines()]
-    return "\n".join(lines)
+    lines = difflib.unified_diff((old or "").splitlines(), (new or "").splitlines(), lineterm="", n=2)
+    return "\n".join(line for line in lines if not line.startswith(("---", "+++")))
 
 
-def tool_input_widget(name: str, data: dict, cwd: str) -> Gtk.Widget | None:
+def tool_input_widget(name: str, data: dict, cwd: str, for_prompt: bool = False) -> Gtk.Widget | None:
+    """Tool input as shown in a card; in a permission prompt nothing is truncated or hidden sideways."""
     data = data or {}
+    limit = None if for_prompt else PREVIEW_LINES
     if name == "Bash" and data.get("command"):
-        return markdown.code_block(data["command"], "sh", max_lines=PREVIEW_LINES)
+        return markdown.code_block(data["command"], "sh", max_lines=limit, wrap=for_prompt)
     if name == "Edit":
-        return markdown.code_block(diff_text(data.get("old_string", ""), data.get("new_string", "")), "diff", max_lines=PREVIEW_LINES)
+        return markdown.code_block(diff_text(data.get("old_string", ""), data.get("new_string", "")), "diff", max_lines=limit, wrap=for_prompt)
     if name == "MultiEdit":
         chunks = [diff_text(e.get("old_string", ""), e.get("new_string", "")) for e in data.get("edits", [])]
-        return markdown.code_block("\n@@\n".join(chunks), "diff", max_lines=PREVIEW_LINES)
+        return markdown.code_block("\n".join(chunks), "diff", max_lines=limit, wrap=for_prompt)
     if name == "Write":
-        return markdown.code_block(data.get("content", ""), lang_for(data.get("file_path", "")), max_lines=PREVIEW_LINES)
+        return markdown.code_block(data.get("content", ""), lang_for(data.get("file_path", "")), max_lines=limit or PREVIEW_LINES * 2, wrap=for_prompt)
     if name in ("Read", "Glob", "Grep", "WebSearch", "WebFetch", "Skill", "TodoWrite"):
         return None
     if name in ("Task", "Agent") and data.get("prompt"):
@@ -269,7 +269,7 @@ def tool_input_widget(name: str, data: dict, cwd: str) -> Gtk.Widget | None:
         return markdown.render(data["plan"])
     if not data:
         return None
-    return markdown.code_block(json.dumps(data, indent=2, ensure_ascii=False), "json", max_lines=PREVIEW_LINES)
+    return markdown.code_block(json.dumps(data, indent=2, ensure_ascii=False), "json", max_lines=limit, wrap=for_prompt)
 
 
 class ToolCard(Gtk.Box):
@@ -295,6 +295,10 @@ class ToolCard(Gtk.Box):
         err = Gtk.Image.new_from_icon_name("dialog-error-symbolic")
         err.add_css_class("error")
         self.status.add_named(err, "error")
+        stopped = Gtk.Image.new_from_icon_name("media-playback-stop-symbolic")
+        stopped.add_css_class("dim-label")
+        stopped.set_tooltip_text("Not completed")
+        self.status.add_named(stopped, "cancelled")
         self.status.set_size_request(16, 16)
         self.icon = Gtk.Image.new_from_icon_name("applications-system-symbolic")
         self.icon.add_css_class("dim-label")
@@ -302,6 +306,7 @@ class ToolCard(Gtk.Box):
         self.title.add_css_class("tool-name")
         self.summary = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
         self.summary.add_css_class("tool-summary")
+        self.summary.add_css_class("monospace")
         self.chevron = Gtk.Image.new_from_icon_name("pan-end-symbolic")
         self.chevron.add_css_class("dim-label")
         for widget in (self.status, self.icon, self.title, self.summary, self.chevron):
@@ -323,6 +328,8 @@ class ToolCard(Gtk.Box):
     def set_input(self, data: dict) -> None:
         self.data = data or {}
         icon, summary = describe_tool(self.name, self.data, self.cwd)
+        prose = self.name == "Bash" and bool(self.data.get("description"))
+        (self.summary.remove_css_class if prose else self.summary.add_css_class)("monospace")
         self.icon.set_from_icon_name(icon)
         self.title.set_label(self.name.split("__")[-1] if self.name.startswith("mcp__") else self.name)
         self.summary.set_label(summary)
@@ -350,6 +357,7 @@ class ToolCard(Gtk.Box):
                 self.output_slot.append(markdown.render(text))
             else:
                 self.output_slot.append(markdown.code_block(text, lang, max_lines=PREVIEW_LINES))
+        self.header.update_property([Gtk.AccessibleProperty.LABEL], [f"{self.name} {self.summary.get_label()}"])
         if is_error:
             self.add_css_class("failed")
 
@@ -434,7 +442,7 @@ class PermissionPrompt(Gtk.Box):
         reason = body.get("description") or body.get("decision_reason")
         if isinstance(reason, str) and reason and reason != summary:
             self.append(caption(reason, "dim-label"))
-        detail = tool_input_widget(self.tool, self.input, cwd)
+        detail = tool_input_widget(self.tool, self.input, cwd, for_prompt=True)
         if detail:
             self.append(detail)
         elif summary:
@@ -538,7 +546,11 @@ class QuestionPrompt(Gtk.Box):
                         leader = check
                 checks.append(check)
                 box.append(check)
+            for check in checks:
+                check.connect("toggled", lambda *_: self._validate())
             other = Gtk.Entry(placeholder_text="Other…")
+            other.connect("changed", lambda *_: self._validate())
+            other.connect("activate", lambda *_: self._submit() if self.submit.get_sensitive() else None)
             box.append(other)
             self.groups.append((question, checks, other))
             self.append(box)
@@ -546,12 +558,30 @@ class QuestionPrompt(Gtk.Box):
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         skip = Gtk.Button(label="Skip")
         skip.connect("clicked", lambda *_: self.emit("decided", "deny", {"message": "The user skipped the question.", "interrupt": False}))
-        submit = Gtk.Button(label="Submit")
-        submit.add_css_class("suggested-action")
-        submit.connect("clicked", lambda *_: self._submit())
+        self.submit = Gtk.Button(label="Submit", sensitive=False, tooltip_text="Submit (Ctrl+Enter)")
+        self.submit.add_css_class("suggested-action")
+        self.submit.connect("clicked", lambda *_: self._submit())
         buttons.append(skip)
-        buttons.append(submit)
+        buttons.append(self.submit)
         self.append(buttons)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+
+    def _answered(self) -> bool:
+        return all(any(c.get_active() for c in checks) or other.get_text().strip() for _q, checks, other in self.groups)
+
+    def _validate(self) -> None:
+        self.submit.set_sensitive(self._answered())
+
+    def _on_key(self, _controller, keyval, _code, state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.emit("decided", "deny", {"message": "The user skipped the question.", "interrupt": False})
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and state & Gdk.ModifierType.CONTROL_MASK and self._answered():
+            self._submit()
+            return True
+        return False
 
     def _submit(self) -> None:
         answers = {}
@@ -580,13 +610,14 @@ class PlanPrompt(Gtk.Box):
         title = Gtk.Label(label="Ready to code? Review the plan", xalign=0)
         title.add_css_class("heading")
         self.append(title)
-        plan = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=420, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        plan.set_child(markdown.render(self.input.get("plan", "")))
-        self.append(plan)
+        self.append(markdown.render(self.input.get("plan", "")))
         self.feedback = Gtk.Entry(placeholder_text="Tell Claude what to change in the plan, then press Enter")
         self.feedback.connect("activate", lambda *_: self._keep())
         self.append(self.feedback)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, keyval, _k, _s: keyval == Gdk.KEY_Escape and (self._keep() or True))
+        self.add_controller(keys)
         keep = Gtk.Button(label="Keep Planning")
         keep.connect("clicked", lambda *_: self._keep())
         buttons.append(keep)

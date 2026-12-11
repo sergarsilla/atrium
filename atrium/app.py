@@ -35,7 +35,9 @@ ACCELS = {
 
 class Application(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        # A development profile runs beside an installed instance instead of handing off to it.
+        app_id = APP_ID + ".Devel" if os.environ.get("ATRIUM_DEV") else APP_ID
+        super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.settings = config.settings()
         self.state = config.state()
         self.environment: Environment | None = None
@@ -70,6 +72,13 @@ class Application(Adw.Application):
         self.window.present()
 
     def _load_css(self) -> None:
+        # Bundled icons: the toggle and app icons must not depend on the user's icon theme.
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(
+            str(resources.files(__package__).joinpath("icons"))
+        )
+        self._zoom = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self._zoom, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.apply_zoom()
         provider = Gtk.CssProvider()
         provider.load_from_string(resources.files(__package__).joinpath("style.css").read_text())
         Gtk.StyleContext.add_provider_for_display(
@@ -85,6 +94,10 @@ class Application(Adw.Application):
             if font:
                 return font
         return "Monospace 11"
+
+    def apply_zoom(self) -> None:
+        scale = float(self.settings["font_scale"])
+        self._zoom.load_from_string(f".chat-view {{ font-size: {round(scale * 100)}%; }}")
 
     def apply_settings(self) -> None:
         self.settings.save()

@@ -114,6 +114,7 @@ class Composer(Gtk.Box):
         attach = Gtk.Button(icon_name="mail-attachment-symbolic", tooltip_text="Attach images")
         attach.add_css_class("flat")
         attach.add_css_class("circular")
+        attach.update_property([Gtk.AccessibleProperty.LABEL], ["Attach images"])
         attach.connect("clicked", lambda *_: self._pick_images())
         bar.append(attach)
 
@@ -215,6 +216,7 @@ class Composer(Gtk.Box):
         stop = self.busy and not self._text().strip() and not self.attachments
         self.send.set_icon_name("media-playback-stop-symbolic" if stop else "go-up-symbolic")
         self.send.set_tooltip_text("Stop (Esc)" if stop else "Send (Enter)")
+        self.send.update_property([Gtk.AccessibleProperty.LABEL], ["Stop" if stop else "Send"])
         if stop:
             self.send.remove_css_class("suggested-action")
             self.send.add_css_class("destructive-action")
@@ -232,7 +234,10 @@ class Composer(Gtk.Box):
             self.emit("model-changed", self.models[index].get("value", ""))
 
     def cycle_mode(self) -> None:
-        self.mode_drop.set_selected((self.mode_drop.get_selected() + 1) % 4)
+        """Shift+Tab walks the everyday modes; bypass is only ever chosen explicitly."""
+        current = self.mode_drop.get_selected()
+        cycle = len(PERMISSION_MODES) - 1
+        self.mode_drop.set_selected(0 if current >= cycle - 1 else current + 1)
 
     # ---- keyboard -------------------------------------------------------
 

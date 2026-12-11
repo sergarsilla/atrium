@@ -32,7 +32,7 @@ class TerminalView(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "request": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "request": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
     kind = "terminal"
@@ -46,6 +46,7 @@ class TerminalView(Gtk.Box):
         self.title = title
         self.mode = mode  # "new", "resume" or "fork"
         self.pid: int | None = None
+        self.initial_input = ""  # typed into the CLI once it is ready, e.g. a /command from the chat
         self.running = False
         self.busy = False
         self.started = False
@@ -168,6 +169,9 @@ class TerminalView(Gtk.Box):
             return
         self.pid = pid
         self.running = True
+        if self.initial_input:
+            text, self.initial_input = self.initial_input, ""
+            GLib.timeout_add(1500, lambda: self.paste_text(text) or False)
         self.emit("changed")
         self.terminal.grab_focus()
 
@@ -190,6 +194,10 @@ class TerminalView(Gtk.Box):
         self.terminal.reset(True, True)
         self.app.environment.set_override(self.app.settings["claude_path"])
         self._spawn()
+
+    @property
+    def needs_confirm(self) -> bool:
+        return self.busy
 
     def focus(self) -> None:
         self.terminal.grab_focus()

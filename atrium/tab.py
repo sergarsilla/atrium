@@ -15,7 +15,7 @@ class SessionTab(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "request": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "request": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
     def __init__(self, app, session_id: str, cwd: str, title: str, mode: str, source_id: str | None, view: str):
@@ -36,7 +36,7 @@ class SessionTab(Gtk.Box):
         self._handlers = [
             self.view.connect("changed", lambda *_: self.emit("changed")),
             self.view.connect("finished-turn", lambda *_: self.emit("finished-turn")),
-            self.view.connect("request", lambda _v, what: self.emit("request", what)),
+            self.view.connect("request", lambda _v, what, arg: self.emit("request", what, arg)),
         ]
         self.append(self.view)
 
@@ -47,6 +47,7 @@ class SessionTab(Gtk.Box):
     running = property(lambda self: self.view.running)
     busy = property(lambda self: self.view.busy)
     kind = property(lambda self: self.view.kind)
+    needs_confirm = property(lambda self: self.view.needs_confirm)
 
     def start(self) -> None:
         self.view.start()
@@ -69,7 +70,7 @@ class SessionTab(Gtk.Box):
     def set_title(self, title: str) -> None:
         self.view.set_title(title)
 
-    def switch_view(self) -> None:
+    def switch_view(self, initial_input: str = "") -> None:
         """Stop the current process, then resume the same session in the other view."""
         if self._switching:
             return
@@ -79,6 +80,8 @@ class SessionTab(Gtk.Box):
         def rebuild():
             mode = "resume" if find_transcript(sid, self.app.projects_root) else "new"
             self._build(target, sid, cwd, title, mode, None)
+            if initial_input and target == "terminal":
+                self.view.initial_input = initial_input
             self._switching = False
             self.view.start()
             self.view.focus()

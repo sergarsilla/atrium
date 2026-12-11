@@ -64,7 +64,7 @@ class ChatView(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "request": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "request": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
     kind = "chat"
@@ -130,7 +130,10 @@ class ChatView(Gtk.Box):
         bottom.append(self.status)
 
         self.prompt_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        bottom.append(self.prompt_slot)
+        # Tall prompts (many questions, long plans) scroll instead of pushing buttons off-screen.
+        self.prompt_scroller = Gtk.ScrolledWindow(child=self.prompt_slot, propagate_natural_height=True)
+        self.prompt_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        bottom.append(self.prompt_scroller)
 
         self.composer = Composer(cwd)
         self.composer.connect("submit", self._on_submit)
@@ -154,8 +157,17 @@ class ChatView(Gtk.Box):
         if self.agent:
             self.agent.stop()
 
+    @property
+    def needs_confirm(self) -> bool:
+        return self.busy or self._prompt is not None
+
     def copy(self) -> None:
-        pass
+        widget = self.get_root().get_focus() if self.get_root() else None
+        if isinstance(widget, Gtk.Label):
+            bounds = widget.get_selection_bounds()
+            if bounds and bounds[0]:
+                _, start, end = bounds
+                widget.get_clipboard().set(widget.get_text()[start:end])
 
     def paste(self) -> None:
         self.composer.paste()
@@ -231,7 +243,7 @@ class ChatView(Gtk.Box):
         card.append(body)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         terminal = Gtk.Button(label="Open in Terminal Instead")
-        terminal.connect("clicked", lambda *_: self.emit("request", "terminal"))
+        terminal.connect("clicked", lambda *_: self.emit("request", "terminal", ""))
         trust = Gtk.Button(label="Trust Folder")
         trust.add_css_class("suggested-action")
 
@@ -252,6 +264,7 @@ class ChatView(Gtk.Box):
         self._clear_prompt()
         card.request_id = ""
         card.focus = lambda: None
+        self._fit_prompt_area()
         self._prompt = card
         self.prompt_slot.append(card)
         self.composer.set_visible(False)
@@ -498,7 +511,7 @@ class ChatView(Gtk.Box):
         self._turn_texts = []
         for card in self._tools.values():
             if not card.done:
-                card.status.set_visible_child_name("ok")
+                card.status.set_visible_child_name("cancelled")
                 card.done = True
         self.emit("finished-turn")
         self.emit("changed")
@@ -509,10 +522,13 @@ class ChatView(Gtk.Box):
         if text.startswith("/"):
             name = text[1:].split(" ", 1)[0].lower()
             if name == "clear":
-                self.emit("request", "new-session")
+                self.emit("request", "new-session", "")
                 return
-            if name in ("terminal",) or name in TERMINAL_ONLY:
-                self.emit("request", "terminal")
+            if name == "terminal":
+                self.emit("request", "terminal", "")
+                return
+            if name in TERMINAL_ONLY:
+                self.emit("request", "terminal", text)
                 return
         if not self.agent or not self.running:
             self.restart()
@@ -582,6 +598,7 @@ class ChatView(Gtk.Box):
         else:
             prompt = PermissionPrompt(request, self.cwd)
         prompt.connect("decided", self._on_decided)
+        self._fit_prompt_area()
         self._prompt = prompt
         self.prompt_slot.append(prompt)
         self.composer.set_visible(False)
@@ -610,6 +627,9 @@ class ChatView(Gtk.Box):
         self._clear_prompt()
         if self._prompt_queue:
             self._show_permission(self._prompt_queue.pop(0))
+
+    def _fit_prompt_area(self) -> None:
+        self.prompt_scroller.set_max_content_height(max(240, int(self.get_height() * 0.6)))
 
     def _clear_prompt(self) -> None:
         if self._prompt:

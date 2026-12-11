@@ -34,7 +34,7 @@ def display_path(path: str) -> str:
 
 
 class ProjectRow(Gtk.ListBoxRow):
-    def __init__(self, cwd: str, expanded: bool, count: int, on_new):
+    def __init__(self, cwd: str, expanded: bool, count: int, on_new, label: str):
         super().__init__(selectable=False, activatable=True)
         self.cwd = cwd
         self.add_css_class("project-row")
@@ -42,7 +42,7 @@ class ProjectRow(Gtk.ListBoxRow):
         chevron = Gtk.Image.new_from_icon_name("pan-down-symbolic" if expanded else "pan-end-symbolic")
         chevron.add_css_class("dim-label")
         name = Gtk.Label(
-            label=os.path.basename(cwd.rstrip(os.sep)) or cwd,
+            label=label,
             xalign=0,
             hexpand=True,
             ellipsize=Pango.EllipsizeMode.END,
@@ -52,6 +52,7 @@ class ProjectRow(Gtk.ListBoxRow):
         badge.add_css_class("dim-label")
         badge.add_css_class("caption")
         new = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=f"New session in {display_path(cwd)}")
+        new.update_property([Gtk.AccessibleProperty.LABEL], [f"New session in {display_path(cwd)}"])
         new.add_css_class("flat")
         new.add_css_class("circular")
         new.connect("clicked", lambda *_: on_new(cwd))
@@ -59,6 +60,7 @@ class ProjectRow(Gtk.ListBoxRow):
             box.append(child)
         self.set_child(box)
         self.set_tooltip_text(display_path(cwd))
+        self.update_property([Gtk.AccessibleProperty.LABEL], [f"Project {label}, {count} sessions, {'expanded' if expanded else 'collapsed'}"])
 
 
 class SessionRow(Gtk.ListBoxRow):
@@ -67,18 +69,30 @@ class SessionRow(Gtk.ListBoxRow):
         self.session = session
         self.add_css_class("session-row")
         box = Gtk.Box(spacing=8, margin_start=22)
-        dot = Gtk.Box(valign=Gtk.Align.CENTER)
-        dot.add_css_class("status-dot")
-        if status:
-            dot.add_css_class(status)
+        self.dot = Gtk.Box(valign=Gtk.Align.CENTER)
+        self.dot.add_css_class("status-dot")
+        self.status = ""
+        self.set_status(status)
         title = Gtk.Label(label=session.title, xalign=0, ellipsize=Pango.EllipsizeMode.END, hexpand=True)
-        when = Gtk.Label(label=relative_time(session.mtime), xalign=1)
+        self.when = Gtk.Label(label=relative_time(session.mtime), xalign=1)
+        when = self.when
         when.add_css_class("dim-label")
         when.add_css_class("caption")
-        for child in (dot, title, when):
+        for child in (self.dot, title, when):
             box.append(child)
         self.set_child(box)
         self.set_tooltip_text(session.title)
+
+    def set_status(self, status: str) -> None:
+        if self.status:
+            self.dot.remove_css_class(self.status)
+        self.status = status
+        if status:
+            self.dot.add_css_class(status)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [f"{self.session.title}{', ' + status if status else ''}"])
+
+    def refresh_time(self) -> None:
+        self.when.set_label(relative_time(self.session.mtime))
 
 
 class MoreRow(Gtk.ListBoxRow):
@@ -119,6 +133,10 @@ class Sidebar(Gtk.Box):
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click)
         self.list.add_controller(click)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.list.add_controller(keys)
+        GLib.timeout_add_seconds(60, self._refresh_times)
 
         self.placeholder = Gtk.Label(label="No sessions yet", margin_top=24)
         self.placeholder.add_css_class("dim-label")
@@ -139,8 +157,21 @@ class Sidebar(Gtk.Box):
 
     def set_status(self, status: dict[str, str], active_id: str | None) -> None:
         self.status = status
+        changed_active = active_id != self.active_id
         self.active_id = active_id
-        self.rebuild()
+        active = self.session(active_id) if active_id else None
+        if active and active.cwd not in self.expanded:
+            self.expanded.add(active.cwd)
+            self.rebuild()
+            return
+        # Status dots and selection change often: update rows in place to keep focus and scroll.
+        row = self.list.get_first_child()
+        while row:
+            if isinstance(row, SessionRow):
+                row.set_status(status.get(row.session.id, ""))
+                if changed_active and row.session.id == active_id:
+                    self.list.select_row(row)
+            row = row.get_next_sibling()
 
     def _groups(self) -> OrderedDict[str, list[Session]]:
         query = self.search.get_text().strip().lower()
@@ -157,17 +188,23 @@ class Sidebar(Gtk.Box):
         searching = bool(self.search.get_text().strip())
         groups = self._groups()
         signature = (
-            tuple((s.id, s.title, int(s.mtime // 60)) for items in groups.values() for s in items),
-            tuple(sorted(self.status.items())),
-            self.active_id,
+            tuple((s.id, s.title) for items in groups.values() for s in items),
             tuple(sorted(self.expanded)),
             tuple(sorted(self.show_all)),
             searching,
-            int(time.time() // 60),
         )
         if signature == self._signature and not force:
+            for row in self._session_rows():
+                fresh = self.session(row.session.id)
+                if fresh:
+                    row.session = fresh
+                    row.refresh_time()
             return
         self._signature = signature
+        self.placeholder.set_label("No matching sessions" if searching else "No sessions yet")
+        focused = self.list.get_focus_child()
+        focused_key = getattr(focused, "session", None) and focused.session.id or getattr(focused, "cwd", None)
+        names = self._project_labels(groups.keys())
 
         adjustment = self.list.get_parent().get_vadjustment() if self.list.get_parent() else None
         scroll = adjustment.get_value() if adjustment else 0
@@ -175,7 +212,7 @@ class Sidebar(Gtk.Box):
         selected = None
         for cwd, items in groups.items():
             expanded = searching or cwd in self.expanded
-            self.list.append(ProjectRow(cwd, expanded, len(items), lambda c: self.emit("new-in-folder", c)))
+            self.list.append(ProjectRow(cwd, expanded, len(items), lambda c: self.emit("new-in-folder", c), names[cwd]))
             if not expanded:
                 continue
             visible = items if (searching or cwd in self.show_all) else items[:COLLAPSED_LIMIT]
@@ -188,6 +225,14 @@ class Sidebar(Gtk.Box):
             if hidden > 0:
                 self.list.append(MoreRow(cwd, hidden))
         self.list.select_row(selected)
+        if focused_key:
+            row = self.list.get_first_child()
+            while row:
+                key = row.session.id if isinstance(row, SessionRow) else getattr(row, "cwd", None)
+                if key == focused_key and not isinstance(row, MoreRow):
+                    row.grab_focus()
+                    break
+                row = row.get_next_sibling()
         if adjustment:
             GLib.idle_add(lambda: adjustment.set_value(scroll) or GLib.SOURCE_REMOVE)
 
@@ -202,6 +247,44 @@ class Sidebar(Gtk.Box):
         elif isinstance(row, MoreRow):
             self.show_all.add(row.cwd)
             self.rebuild()
+
+    def _session_rows(self):
+        row = self.list.get_first_child()
+        while row:
+            if isinstance(row, SessionRow):
+                yield row
+            row = row.get_next_sibling()
+
+    def _refresh_times(self) -> bool:
+        for row in self._session_rows():
+            row.refresh_time()
+        return GLib.SOURCE_CONTINUE
+
+    @staticmethod
+    def _project_labels(cwds) -> dict[str, str]:
+        """Folder names, with the parent added when two projects share a name."""
+        cwds = list(cwds)
+        base = {c: os.path.basename(c.rstrip(os.sep)) or c for c in cwds}
+        counts: dict[str, int] = {}
+        for name in base.values():
+            counts[name] = counts.get(name, 0) + 1
+        labels = {}
+        for cwd, name in base.items():
+            parent = os.path.basename(os.path.dirname(cwd.rstrip(os.sep)))
+            labels[cwd] = f"{parent}/{name}" if counts[name] > 1 and parent else name
+        return labels
+
+    def _on_key(self, _controller, keyval, _code, state) -> bool:
+        from gi.repository import Gdk
+
+        menu_key = keyval == Gdk.KEY_Menu or (keyval == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK)
+        row = self.list.get_focus_child() or self.list.get_selected_row()
+        if menu_key and isinstance(row, SessionRow):
+            bounds = row.compute_bounds(self.list)
+            y = bounds[1].get_y() + bounds[1].get_height() / 2 if bounds[0] else 0
+            self.emit("session-menu", row.session.id, self.list, 40.0, float(y))
+            return True
+        return False
 
     def _on_right_click(self, gesture, _n, x, y) -> None:
         row = self.list.get_row_at_y(int(y))

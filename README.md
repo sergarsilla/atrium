@@ -1,37 +1,68 @@
 # Atrium
 
-A native desktop workspace for [Claude Code](https://docs.claude.com/en/docs/claude-code) on Linux.
+A native desktop workspace for [Claude Code](https://docs.claude.com/en/docs/claude-code) on Linux,
+built with GTK 4 and libadwaita.
 
-Every tab runs the real `claude` CLI inside a GTK terminal (VTE), so nothing is lost:
-slash commands, permission prompts, plugins, skills, MCP servers, hooks, image paste
-and your own settings behave exactly as in your terminal. Atrium adds the organisation
-around it:
+Atrium never reimplements the agent. Every session is the real `claude` CLI, shown in one of two views:
 
-- Sessions grouped by project, titled with Claude's own session titles, searchable.
-- Open, fork or start sessions in any folder; an open session is focused, never resumed twice.
-- Busy / waiting indicators per tab and desktop notifications when a background session needs you.
-- Tabs reopen on the next start and resume lazily.
-- Drag files onto a tab to paste their paths; Ctrl+click opens links.
+- **Chat**: `claude` runs over its stream-json protocol, the same one the official IDE extension
+  uses. Replies render natively: Markdown with tables and highlighted code, tool calls as
+  expandable cards with diffs, and inline prompts for permissions, questions and plan approval.
+  Other features: a task panel, image paste, `/` command and `@file` completion, and
+  permission-mode and model pickers.
+- **Terminal**: the full interactive CLI in a GTK terminal, for screens that only exist there
+  (`/config`, `/mcp`, `/plugin`, `/login`…).
 
-Claude Code runs with your login shell environment, so tools installed through
-mise, asdf, nvm and similar are found even when Atrium is started from the app menu.
+`Ctrl+Shift+E` switches a tab between the two views. The same conversation resumes in the other view.
+
+Your settings, CLAUDE.md, skills, plugins, MCP servers and hooks apply as usual. `claude` runs
+with your login shell environment, so tools installed through mise, asdf or nvm are found even
+when Atrium starts from the app menu.
+
+Around the sessions:
+
+- A sidebar groups sessions by project, shows Claude's own session titles and has a search box.
+- Open, fork or start sessions in any folder. A session that is already open gets focused
+  instead of resumed a second time.
+- Each tab shows whether it is busy or waiting for you. A desktop notification appears when a
+  background session needs you.
+- Tabs reopen on the next start. Only the visible one is resumed.
 
 ## Install
 
-Requirements: Python 3.11+, PyGObject, GTK 4, libadwaita 1.5+, VTE for GTK 4 and Claude Code.
+Requirements: Python 3.11+, PyGObject, GTK 4, libadwaita 1.5+, VTE for GTK 4, GtkSourceView 5,
+markdown-it-py, and Claude Code itself.
 
 ```sh
-./install.sh            # installs to ~/.local
+./install.sh             # installs to ~/.local
 ./install.sh --uninstall
 ```
 
-The installer prints the package names for your distribution if something is missing.
+The installer checks the dependencies and prints the package names for Arch, Debian/Ubuntu,
+Fedora and openSUSE if any are missing.
+
+## Security notes
+
+- Model output is treated as untrusted. Markdown is rendered without an HTML engine, all text
+  is escaped, and only `http(s)` links can be opened, both in chat and in the terminal.
+- Permission prompts show exactly what will run. The prompt takes focus but its buttons are
+  inactive for a moment, so typing can never approve an action you have not seen. "Always allow"
+  grants only the rule its label names.
+- In stream-json mode the CLI does not show its folder-trust dialog. Before the first chat in a
+  folder that Claude Code does not already trust (directly or through a parent), Atrium asks
+  you itself.
+- Settings and state are written atomically with mode 0600. Atrium only reads Claude Code's
+  transcripts and never writes to `~/.claude`.
 
 ## Development
 
 ```sh
-ATRIUM_DEBUG=1 python -m atrium
+ATRIUM_DEV=1 ATRIUM_DEBUG=1 python3 -P -m atrium   # separate instance, verbose logs
 ```
 
-Settings live in `$XDG_CONFIG_HOME/atrium/settings.json`, window state in `$XDG_STATE_HOME/atrium/state.json`.
-Session data is only ever read from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`).
+Settings live in `$XDG_CONFIG_HOME/atrium/settings.json` and window state in
+`$XDG_STATE_HOME/atrium/state.json`.
+
+## License
+
+MIT

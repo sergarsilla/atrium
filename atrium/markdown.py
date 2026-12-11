@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from urllib.parse import urlparse
 
 from gi.repository import Adw, GLib, Gtk, GtkSource, Pango
@@ -54,7 +55,7 @@ def inline_markup(children) -> str:
         elif kind == "text":
             out.append(escape(tok.content))
         elif kind == "code_inline":
-            out.append(f'<span font_family="monospace" background="#8888884d">{escape(tok.content)}</span>')
+            out.append(f'<span font_family="monospace" background="#80808033">{escape(tok.content)}</span>')
         elif kind == "link_open":
             href = tok.attrGet("href") or ""
             closer = "</a>" if is_safe_link(href) else "</u>"
@@ -86,6 +87,9 @@ def text_label(markup: str, css: tuple[str, ...] = ()) -> Gtk.Label:
     return label
 
 
+_buffers: "weakref.WeakSet[GtkSource.Buffer]" = weakref.WeakSet()
+
+
 def style_scheme() -> GtkSource.StyleScheme | None:
     manager = GtkSource.StyleSchemeManager.get_default()
     dark = Adw.StyleManager.get_default().get_dark()
@@ -96,50 +100,74 @@ def style_scheme() -> GtkSource.StyleScheme | None:
     return None
 
 
-def code_block(code: str, language: str = "", max_lines: int | None = None) -> Gtk.Widget:
+def refresh_schemes() -> None:
+    """Re-theme every live code block after a light/dark switch."""
+    scheme = style_scheme()
+    for buffer in list(_buffers):
+        buffer.set_style_scheme(scheme)
+
+
+def icon_button(icon: str, tooltip: str) -> Gtk.Button:
+    button = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
+    button.add_css_class("flat")
+    button.add_css_class("circular")
+    button.update_property([Gtk.AccessibleProperty.LABEL], [tooltip])
+    return button
+
+
+def code_block(code: str, language: str = "", max_lines: int | None = None, wrap: bool = False) -> Gtk.Widget:
+    """Highlighted code. Long blocks show their first lines with a toggle, never a nested scroller."""
     code = code.rstrip("\n")
+    lines = code.split("\n")
+    collapsed = bool(max_lines and len(lines) > max_lines)
+    preview = "\n".join(lines[:max_lines]) if collapsed else code
+
     buffer = GtkSource.Buffer()
     lang_id = LANGUAGE_ALIASES.get(language.lower(), language.lower()) if language else ""
     lang = GtkSource.LanguageManager.get_default().get_language(lang_id) if lang_id else None
     if lang:
         buffer.set_language(lang)
     buffer.set_highlight_syntax(True)
-    scheme = style_scheme()
-    if scheme:
-        buffer.set_style_scheme(scheme)
-    buffer.set_text(code)
+    buffer.set_style_scheme(style_scheme())
+    buffer.set_text(preview)
+    _buffers.add(buffer)
 
     view = GtkSource.View(
         buffer=buffer,
         editable=False,
         cursor_visible=False,
         monospace=True,
-        wrap_mode=Gtk.WrapMode.NONE,
+        wrap_mode=Gtk.WrapMode.WORD_CHAR if wrap else Gtk.WrapMode.NONE,
         top_margin=8,
         bottom_margin=8,
         left_margin=12,
         right_margin=12,
     )
     view.add_css_class("code-view")
-    scroller = Gtk.ScrolledWindow(
-        child=view,
-        vscrollbar_policy=Gtk.PolicyType.NEVER,
-        hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
-        propagate_natural_height=True,
-    )
-    lines = code.count("\n") + 1
-    if max_lines and lines > max_lines:
-        scroller.set_vscrollbar_policy(Gtk.PolicyType.AUTOMATIC)
-        scroller.set_propagate_natural_height(False)
-        scroller.set_min_content_height(max_lines * 18)
+    if wrap:
+        body: Gtk.Widget = view
+    else:
+        body = Gtk.ScrolledWindow(child=view, propagate_natural_height=True)
+        body.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
 
     header = Gtk.Box(spacing=6, margin_start=12, margin_end=4, margin_top=2, margin_bottom=2)
-    name = Gtk.Label(label=language or "text", xalign=0, hexpand=True)
+    name = Gtk.Label(label=language, xalign=0, hexpand=True)
     name.add_css_class("caption")
     name.add_css_class("dim-label")
-    copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy")
-    copy.add_css_class("flat")
-    copy.add_css_class("circular")
+    header.append(name)
+    if collapsed:
+        toggle = Gtk.Button(label=f"Show all {len(lines)} lines")
+        toggle.add_css_class("flat")
+        toggle.add_css_class("caption")
+
+        def flip(button):
+            expanded = buffer.get_line_count() > max_lines
+            buffer.set_text(preview if expanded else code)
+            button.set_label(f"Show all {len(lines)} lines" if expanded else "Show less")
+
+        toggle.connect("clicked", flip)
+        header.append(toggle)
+    copy = icon_button("edit-copy-symbolic", "Copy")
 
     def do_copy(button):
         button.get_clipboard().set(code)
@@ -147,24 +175,28 @@ def code_block(code: str, language: str = "", max_lines: int | None = None) -> G
         GLib.timeout_add(1200, lambda: button.set_icon_name("edit-copy-symbolic") or False)
 
     copy.connect("clicked", do_copy)
-    header.append(name)
     header.append(copy)
 
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     box.add_css_class("code-block")
     box.append(header)
-    box.append(scroller)
+    box.append(body)
     return box
 
 
+WRAP_COLUMNS = 4
+
+
 def table_widget(rows: list[list[str]], header_rows: int) -> Gtk.Widget:
+    columns = max((len(r) for r in rows), default=0)
     grid = Gtk.Grid(column_spacing=0, row_spacing=0)
     grid.add_css_class("md-table")
     for r, row in enumerate(rows):
         for c, cell in enumerate(row):
             label = Gtk.Label(use_markup=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, selectable=True)
             label.set_markup(f"<b>{cell}</b>" if r < header_rows else cell)
-            label.set_max_width_chars(48)
+            label.set_width_chars(6)
+            label.set_max_width_chars(48 if columns <= WRAP_COLUMNS else 28)
             label.connect("activate-link", lambda w, uri: open_link(w, uri))
             label.set_hexpand(True)
             label.add_css_class("md-cell")
@@ -173,7 +205,13 @@ def table_widget(rows: list[list[str]], header_rows: int) -> Gtk.Widget:
             grid.attach(label, c, r, 1, 1)
     grid.add_css_class("md-table-frame")
     grid.set_overflow(Gtk.Overflow.HIDDEN)
-    return grid
+    if columns <= WRAP_COLUMNS:
+        return grid
+    # Many columns cannot fit the reading column: scroll sideways instead of breaking words.
+    grid.set_halign(Gtk.Align.START)
+    scroller = Gtk.ScrolledWindow(child=grid, propagate_natural_height=True, propagate_natural_width=True)
+    scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+    return scroller
 
 
 class _Renderer:

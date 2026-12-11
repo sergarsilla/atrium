@@ -119,3 +119,36 @@ class RenderingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromptKeyboardTests(unittest.TestCase):
+    """The CLI's keyboard model: 1 allow, 2 always, 3 tell Claude instead, Esc deny."""
+
+    def _prompt(self, suggestions=None):
+        from atrium.widgets import PermissionPrompt
+
+        request = {"request_id": "r1", "request": {"tool_name": "Bash", "input": {"command": "ls"},
+                                                  "permission_suggestions": suggestions or []}}
+        prompt = PermissionPrompt(request, "/tmp")
+        decisions = []
+        prompt.connect("decided", lambda _p, behaviour, data: decisions.append((behaviour, data)))
+        return prompt, decisions
+
+    def test_number_keys_and_escape(self):
+        prompt, decisions = self._prompt()
+        prompt._on_key(None, Gdk.KEY_1, 0, 0)
+        prompt._on_key(None, Gdk.KEY_Escape, 0, 0)
+        self.assertEqual([d[0] for d in decisions], ["allow", "deny"])
+        self.assertTrue(decisions[1][1]["interrupt"])
+
+    def test_always_key_sends_only_the_described_rule(self):
+        rule = {"type": "addRules", "destination": "session", "rules": [{"toolName": "Bash", "ruleContent": "ls"}]}
+        prompt, decisions = self._prompt([rule, {"type": "setMode", "mode": "bypassPermissions"}])
+        prompt._on_key(None, Gdk.KEY_2, 0, 0)
+        self.assertEqual(decisions, [("allow", {"input": {"command": "ls"}, "permissions": [rule]})])
+
+    def test_digits_are_text_while_typing_feedback(self):
+        prompt, decisions = self._prompt()
+        prompt.feedback.has_focus = lambda: True
+        self.assertFalse(prompt._on_key(None, Gdk.KEY_1, 0, 0))
+        self.assertEqual(decisions, [])

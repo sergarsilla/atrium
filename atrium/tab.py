@@ -56,7 +56,7 @@ class SessionTab(Gtk.Box):
 
     def toggle_shell(self) -> None:
         if self.shell is None:
-            self.shell = ShellPanel(self.app, self.view.cwd, self.toggle_shell)
+            self.shell = ShellPanel(self.app, self.view.cwd, self.toggle_shell, self._shell_exited)
             self.paned.set_end_child(self.shell)
             height = self.get_height() or 700
             self.paned.set_position(int(height * 0.62))
@@ -67,6 +67,14 @@ class SessionTab(Gtk.Box):
             return
         self.shell.set_visible(True)
         self.shell.focus()
+        self.emit("changed")
+
+    def _shell_exited(self) -> None:
+        if self.shell is None:
+            return
+        self.paned.set_end_child(None)
+        self.shell = None
+        self.view.focus()
         self.emit("changed")
 
     # Delegated state, read by the window and sidebar.

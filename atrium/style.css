@@ -177,3 +177,5 @@ button.thumb-remove { min-width: 18px; min-height: 18px; padding: 0; margin: 3px
 button.view-toggle { padding: 2px 12px; min-height: 26px; font-size: 0.9em; }
 menubutton.usage-warn > button { color: var(--atrium-light); }
 .shell-panel { border-top: 1px solid alpha(currentColor, 0.1); background: var(--view-bg-color); }
+.key-hint { font-family: monospace; font-size: 0.82em; padding: 0 5px; border-radius: 4px; background: alpha(currentColor, 0.10); }
+button.suggested-action .key-hint { background: alpha(currentColor, 0.18); }

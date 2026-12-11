@@ -56,6 +56,29 @@ def result_text(content) -> str:
     return "" if content is None else str(content)
 
 
+def choice_button(label: str, key: str, suggested: bool = False) -> Gtk.Button:
+    """A button showing the number key that picks it, like the CLI's numbered choices."""
+    button = Gtk.Button()
+    box = Gtk.Box(spacing=8)
+    hint = Gtk.Label(label=key)
+    hint.add_css_class("key-hint")
+    box.append(hint)
+    box.append(Gtk.Label(label=label))
+    button.set_child(box)
+    button.set_tooltip_text(f"{label} ({key})")
+    button.update_property([Gtk.AccessibleProperty.LABEL], [label])
+    if suggested:
+        button.add_css_class("suggested-action")
+    return button
+
+
+def keys_hint(text: str) -> Gtk.Label:
+    label = Gtk.Label(label=text, xalign=0, hexpand=True, valign=Gtk.Align.CENTER)
+    label.add_css_class("caption")
+    label.add_css_class("dim-label")
+    return label
+
+
 def caption(text: str, *css: str, wrap: bool = True) -> Gtk.Label:
     label = Gtk.Label(label=text, xalign=0, wrap=wrap, wrap_mode=Pango.WrapMode.WORD_CHAR)
     label.add_css_class("caption")
@@ -455,18 +478,19 @@ class PermissionPrompt(Gtk.Box):
         self.feedback.connect("activate", lambda *_: self._deny())
         self.append(self.feedback)
 
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        deny = Gtk.Button(label="Deny")
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(keys_hint("Enter allows, Esc denies"))
+        deny = choice_button("Deny", "3")
         deny.connect("clicked", lambda *_: self._deny())
         buttons.append(deny)
+        self.always_button = None
         always = self._always_option()
         if always:
             label, suggestion = always
-            session = Gtk.Button(label=label)
-            session.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": [suggestion]}))
-            buttons.append(session)
-        self.allow_button = Gtk.Button(label="Allow")
-        self.allow_button.add_css_class("suggested-action")
+            self.always_button = choice_button(label, "2")
+            self.always_button.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": [suggestion]}))
+            buttons.append(self.always_button)
+        self.allow_button = choice_button("Allow", "1", suggested=True)
         self.allow_button.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input}))
         buttons.append(self.allow_button)
         self.append(buttons)
@@ -502,10 +526,21 @@ class PermissionPrompt(Gtk.Box):
         if keyval == Gdk.KEY_Escape:
             self._deny()
             return True
+        if self.feedback.has_focus() or state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
+            return False
+        if keyval in (Gdk.KEY_1, Gdk.KEY_KP_1):
+            self.allow_button.emit("clicked")
+            return True
+        if keyval in (Gdk.KEY_2, Gdk.KEY_KP_2) and self.always_button:
+            self.always_button.emit("clicked")
+            return True
+        if keyval in (Gdk.KEY_3, Gdk.KEY_KP_3):
+            self.feedback.grab_focus()  # type what Claude should do instead, Enter sends it
+            return True
         return False
 
     def focus(self) -> None:
-        focus_safely(self)
+        focus_safely(self, self.allow_button)
 
 
 class QuestionPrompt(Gtk.Box):
@@ -553,7 +588,11 @@ class QuestionPrompt(Gtk.Box):
             self.groups.append((question, checks, other))
             self.append(box)
 
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        for _question, checks, _other in self.groups:
+            for check in checks:
+                check.connect("activate", lambda c: GLib.idle_add(self._advance, c))
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(keys_hint("Arrows move, Enter picks, Esc skips"))
         skip = Gtk.Button(label="Skip")
         skip.connect("clicked", lambda *_: self.emit("decided", "deny", {"message": "The user skipped the question.", "interrupt": False}))
         self.submit = Gtk.Button(label="Submit", sensitive=False, tooltip_text="Submit (Ctrl+Enter)")
@@ -579,7 +618,44 @@ class QuestionPrompt(Gtk.Box):
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and state & Gdk.ModifierType.CONTROL_MASK and self._answered():
             self._submit()
             return True
+        focused = self.get_root().get_focus() if self.get_root() else None
+        if isinstance(focused, Gtk.Entry):
+            return False
+        number = Gdk.keyval_to_unicode(keyval)
+        if chr(number).isdigit() if number else False:
+            group = self._group_of(focused) or next((g for g in self.groups if not self._group_answered(g)), self.groups[0] if self.groups else None)
+            index = int(chr(number)) - 1
+            if group and 0 <= index < len(group[1]):
+                group[1][index].grab_focus()
+                group[1][index].activate()
+                return True
         return False
+
+    def _group_of(self, widget):
+        while widget is not None:
+            for group in self.groups:
+                if widget in group[1]:
+                    return group
+            widget = widget.get_parent()
+        return None
+
+    @staticmethod
+    def _group_answered(group) -> bool:
+        _question, checks, other = group
+        return any(c.get_active() for c in checks) or bool(other.get_text().strip())
+
+    def _advance(self, check) -> bool:
+        """After picking an option: next unanswered question, or submit when all are answered."""
+        group = self._group_of(check)
+        if group and group[0].get("multiSelect"):
+            return GLib.SOURCE_REMOVE  # several picks allowed; Ctrl+Enter or Submit finishes
+        if self._answered():
+            self._submit()
+            return GLib.SOURCE_REMOVE
+        nxt = next((g for g in self.groups if not self._group_answered(g)), None)
+        if nxt and nxt[1]:
+            nxt[1][0].grab_focus()
+        return GLib.SOURCE_REMOVE
 
     def _submit(self) -> None:
         answers = {}
@@ -592,7 +668,8 @@ class QuestionPrompt(Gtk.Box):
         self.emit("decided", "allow", {"input": {**self.input, "answers": answers}})
 
     def focus(self) -> None:
-        focus_safely(self)
+        first = self.groups[0][1][0] if self.groups and self.groups[0][1] else self.submit
+        focus_safely(self, first)
 
 
 class PlanPrompt(Gtk.Box):
@@ -612,20 +689,21 @@ class PlanPrompt(Gtk.Box):
         self.feedback = Gtk.Entry(placeholder_text="Tell Claude what to change in the plan, then press Enter")
         self.feedback.connect("activate", lambda *_: self._keep())
         self.append(self.feedback)
-        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        buttons = Gtk.Box(spacing=8)
+        buttons.append(keys_hint("Enter approves, Esc keeps planning"))
         keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", lambda _c, keyval, _k, _s: keyval == Gdk.KEY_Escape and (self._keep() or True))
+        keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
-        keep = Gtk.Button(label="Keep Planning")
+        keep = choice_button("Keep Planning", "3")
         keep.connect("clicked", lambda *_: self._keep())
         buttons.append(keep)
+        self.auto = None
         accept_edits = [s for s in suggestions if s.get("type") == "setMode" and s.get("mode") == "acceptEdits"]
         if accept_edits:
-            auto = Gtk.Button(label="Approve, Auto-Accept Edits")
-            auto.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": accept_edits}))
-            buttons.append(auto)
-        self.approve = Gtk.Button(label="Approve")
-        self.approve.add_css_class("suggested-action")
+            self.auto = choice_button("Approve, Auto-Accept Edits", "2")
+            self.auto.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": accept_edits}))
+            buttons.append(self.auto)
+        self.approve = choice_button("Approve", "1", suggested=True)
         default_mode = [{"type": "setMode", "mode": "default", "destination": "session"}]
         self.approve.connect("clicked", lambda *_: self.emit("decided", "allow", {"input": self.input, "permissions": default_mode}))
         buttons.append(self.approve)
@@ -635,8 +713,25 @@ class PlanPrompt(Gtk.Box):
         text = self.feedback.get_text().strip() or "The user wants to keep planning."
         self.emit("decided", "deny", {"message": text, "interrupt": False})
 
+    def _on_key(self, _controller, keyval, _code, state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self._keep()
+            return True
+        if self.feedback.has_focus() or state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
+            return False
+        if keyval in (Gdk.KEY_1, Gdk.KEY_KP_1):
+            self.approve.emit("clicked")
+            return True
+        if keyval in (Gdk.KEY_2, Gdk.KEY_KP_2) and self.auto:
+            self.auto.emit("clicked")
+            return True
+        if keyval in (Gdk.KEY_3, Gdk.KEY_KP_3):
+            self.feedback.grab_focus()
+            return True
+        return False
+
     def focus(self) -> None:
-        focus_safely(self)
+        focus_safely(self, self.approve)
 
 
 def thumbnail(texture: Gdk.Texture, side: int) -> Gtk.Widget:
@@ -660,15 +755,16 @@ def thumbnail(texture: Gdk.Texture, side: int) -> Gtk.Widget:
     return picture
 
 
-def focus_safely(card: Gtk.Widget) -> None:
-    """Focus the card itself (not a button) and arm its buttons after a short delay."""
+def focus_safely(card: Gtk.Widget, default: Gtk.Widget | None = None) -> None:
+    """Hold focus on the inert card while it arms, then move it to the default choice,
+    so Enter accepts like the CLI but a keystroke meant for the composer never can."""
     card.set_focusable(True)
     card.grab_focus()
     card.set_sensitive(False)
 
     def arm():
         card.set_sensitive(True)
-        card.grab_focus()
+        (default or card).grab_focus()
         return GLib.SOURCE_REMOVE
 
     GLib.timeout_add(PROMPT_ARM_MS, arm)

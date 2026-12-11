@@ -6,7 +6,7 @@ import os
 import pwd
 import signal
 
-from gi.repository import Adw, GLib, Gtk, Pango, Vte
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango, Vte
 
 from .palette import palette_for
 from .sidebar import display_path
@@ -17,26 +17,24 @@ def login_shell(env: dict[str, str]) -> str:
 
 
 class ShellPanel(Gtk.Box):
-    def __init__(self, app, cwd: str, on_close):
+    def __init__(self, app, cwd: str, on_close, on_exit):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("shell-panel")
         self.app = app
         self.cwd = cwd
         self.pid: int | None = None
+        self._on_exit = on_exit
 
         bar = Gtk.Box(spacing=8, margin_start=10, margin_end=4, margin_top=2, margin_bottom=2)
         title = Gtk.Label(label="Shell", xalign=0)
         title.add_css_class("caption-heading")
         where = Gtk.Label(label=display_path(cwd), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
         where.add_css_class("meta")
-        self.restart_button = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Start a new shell", visible=False)
-        self.restart_button.add_css_class("flat")
-        self.restart_button.connect("clicked", lambda *_: self.spawn())
-        hide = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Hide (Ctrl+`)")
+        hide = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Hide (Ctrl+`). Ctrl+D ends the shell")
         hide.add_css_class("flat")
         hide.update_property([Gtk.AccessibleProperty.LABEL], ["Hide shell"])
         hide.connect("clicked", lambda *_: on_close())
-        for widget in (title, where, self.restart_button, hide):
+        for widget in (title, where, hide):
             bar.append(widget)
         self.append(bar)
 
@@ -45,6 +43,11 @@ class ShellPanel(Gtk.Box):
         self.terminal.set_audible_bell(False)
         self.terminal.set_mouse_autohide(True)
         self.terminal.connect("child-exited", self._on_exited)
+        # The terminal would otherwise swallow Ctrl+` before the window's shortcut sees it.
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        self.terminal.add_controller(keys)
+        self._on_close = on_close
         self.apply_appearance()
         scroller = Gtk.ScrolledWindow(child=self.terminal, vexpand=True)
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -58,11 +61,15 @@ class ShellPanel(Gtk.Box):
         fg, bg, colors = palette_for(Adw.StyleManager.get_default().get_dark())
         self.terminal.set_colors(fg, bg, colors)
 
+    def _on_key(self, _controller, keyval, _code, state) -> bool:
+        if keyval == Gdk.KEY_grave and state & Gdk.ModifierType.CONTROL_MASK:
+            self._on_close()
+            return True
+        return False
+
     def spawn(self) -> None:
         env = self.app.environment.env
         cwd = self.cwd if os.path.isdir(self.cwd) else os.path.expanduser("~")
-        self.restart_button.set_visible(False)
-        self.terminal.reset(True, True)
         self.terminal.spawn_async(
             Vte.PtyFlags.DEFAULT, cwd, [login_shell(env)], self.app.environment.envv(),
             GLib.SpawnFlags.DEFAULT, None, None, -1, None, self._on_spawned, None,
@@ -71,13 +78,13 @@ class ShellPanel(Gtk.Box):
     def _on_spawned(self, _terminal, pid, error, *_):
         if error:
             self.terminal.feed(f"Could not start the shell: {error.message}\r\n".encode())
-            self.restart_button.set_visible(True)
             return
         self.pid = pid
 
     def _on_exited(self, *_):
+        # Ctrl+D or `exit` closes the panel; the next open starts a fresh shell.
         self.pid = None
-        self.restart_button.set_visible(True)
+        self._on_exit()
 
     def focus(self) -> None:
         self.terminal.grab_focus()

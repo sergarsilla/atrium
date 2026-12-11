@@ -8,5 +8,5 @@ gi.require_version("Adw", "1")
 gi.require_version("Vte", "3.91")
 gi.require_version("GtkSource", "5")
 
-APP_ID = "app.atrium.Atrium"
+APP_ID = "io.github.sergarsilla.Atrium"
 VERSION = "0.1.0"

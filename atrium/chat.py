@@ -109,7 +109,7 @@ class ChatView(Gtk.Box):
         self.append(self.scroller)
 
         self.empty = Adw.StatusPage(
-            icon_name="app.atrium.Atrium",
+            icon_name="io.github.sergarsilla.Atrium",
             title="What are we working on?",
             description=f"Claude Code in {os.path.basename(cwd.rstrip('/')) or cwd}",
             vexpand=True,

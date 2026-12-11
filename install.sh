@@ -12,8 +12,8 @@ BIN="$PREFIX/bin/atrium"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   rm -rf "$APP_DIR" "$BIN" \
-    "$PREFIX/share/applications/app.atrium.Atrium.desktop" \
-    "$PREFIX/share/icons/hicolor/scalable/apps/app.atrium.Atrium.svg"
+    "$PREFIX/share/applications/io.github.sergarsilla.Atrium.desktop" \
+    "$PREFIX/share/icons/hicolor/scalable/apps/io.github.sergarsilla.Atrium.svg"
   echo "Atrium removed from $PREFIX"
   exit 0
 fi
@@ -49,8 +49,8 @@ PYTHONPATH='$APP_DIR' exec python3 -P -m atrium "\$@"
 LAUNCHER
 chmod +x "$BIN"
 
-while IFS= read -r line; do printf '%s\n' "${line//@BIN@/$BIN}"; done < "$SRC/data/app.atrium.Atrium.desktop.in" > "$PREFIX/share/applications/app.atrium.Atrium.desktop"
-cp "$SRC/data/app.atrium.Atrium.svg" "$PREFIX/share/icons/hicolor/scalable/apps/"
+while IFS= read -r line; do printf '%s\n' "${line//@BIN@/$BIN}"; done < "$SRC/data/io.github.sergarsilla.Atrium.desktop.in" > "$PREFIX/share/applications/io.github.sergarsilla.Atrium.desktop"
+cp "$SRC/data/io.github.sergarsilla.Atrium.svg" "$PREFIX/share/icons/hicolor/scalable/apps/"
 update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 

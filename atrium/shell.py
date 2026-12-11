@@ -62,10 +62,23 @@ class ShellPanel(Gtk.Box):
         self.terminal.set_colors(fg, bg, colors)
 
     def _on_key(self, _controller, keyval, _code, state) -> bool:
-        if keyval == Gdk.KEY_grave and state & Gdk.ModifierType.CONTROL_MASK:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if keyval == Gdk.KEY_grave and ctrl:
             self._on_close()
             return True
+        # Ctrl+V pastes like in the user's desktop terminal (Ctrl+Shift+V arrives via the window).
+        if ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+            self.paste()
+            return True
         return False
+
+    def copy(self) -> None:
+        if self.terminal.get_has_selection():
+            self.terminal.copy_clipboard_format(Vte.Format.TEXT)
+
+    def paste(self) -> None:
+        self.terminal.paste_clipboard()
+        self.terminal.grab_focus()
 
     def spawn(self) -> None:
         env = self.app.environment.env

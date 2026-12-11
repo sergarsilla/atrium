@@ -49,6 +49,8 @@ class Application(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         GLib.set_application_name("Atrium")
+        # GTK beeps on harmless things (arrow at the end of a text, Backspace in an empty box).
+        Gtk.Settings.get_default().set_property("gtk-error-bell", False)
         self.environment = Environment(self.settings["claude_path"])
         self.projects_root = projects_dir()
         self.index = SessionIndex(self.projects_root)

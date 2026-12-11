@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from gi.repository import Adw, Gtk, Pango
 
+from . import sounds
+
 SHORTCUTS = (
     ("Sessions", (
         ("New session in current project", "<Control><Shift>t"),
@@ -88,9 +90,36 @@ class PreferencesDialog(Adw.PreferencesDialog):
         restore = Adw.SwitchRow(title="Reopen tabs on start", subtitle="Sessions resume when their tab is first shown", active=settings["restore_tabs"])
         restore.connect("notify::active", lambda row, _p: self._set("restore_tabs", row.get_active()))
         behaviour.add(restore)
-        notify = Adw.SwitchRow(title="Desktop notifications", subtitle="When a background session needs you", active=settings["notifications"])
-        notify.connect("notify::active", lambda row, _p: self._set("notifications", row.get_active()))
-        behaviour.add(notify)
+        alerts = Adw.PreferencesGroup(
+            title="Notifications",
+            description="These are the only sounds Atrium makes. GTK's error beeps are switched off.",
+        )
+        page.add(alerts)
+        self._switch(alerts, "notify_done", "When Claude finishes", "A reply is complete or a turn ended with an error")
+        self._sound(alerts, "sound_done", "Sound when Claude finishes")
+        self._switch(alerts, "notify_attention", "When Claude needs you", "A permission request, a question or a plan to approve")
+        self._sound(alerts, "sound_attention", "Sound when Claude needs you")
+        self._switch(alerts, "notify_background_only", "Only for sessions in the background", "Stay quiet for the tab you are looking at")
+        self._switch(alerts, "notifications", "Desktop pop-ups", "Show a notification while Atrium is not the focused window")
+
+    def _switch(self, group, key: str, title: str, subtitle: str) -> None:
+        row = Adw.SwitchRow(title=title, subtitle=subtitle, active=bool(self.app.settings[key]))
+        row.connect("notify::active", lambda r, _p: self._set(key, r.get_active()))
+        group.add(row)
+
+    def _sound(self, group, key: str, title: str) -> None:
+        keys = list(sounds.CHOICES)
+        row = Adw.ComboRow(title=title, model=Gtk.StringList.new([label for label, _ in sounds.CHOICES.values()]))
+        current = self.app.settings[key]
+        row.set_selected(keys.index(current) if current in keys else 0)
+
+        def changed(r, _p):
+            choice = keys[r.get_selected()]
+            self._set(key, choice)
+            sounds.play(choice)  # preview
+
+        row.connect("notify::selected", changed)
+        group.add(row)
 
     def _set(self, key, value) -> None:
         self.app.settings[key] = value

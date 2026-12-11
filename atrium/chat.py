@@ -64,7 +64,7 @@ def _clean_user_text(content) -> str | None:
 class ChatView(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "request": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
@@ -572,13 +572,16 @@ class ChatView(Gtk.Box):
         elif seconds:
             reply = "\n\n".join(block.text.strip() for block in self._turn_texts if block.text.strip())
             self._append(TurnFooter(f"{seconds:.0f}s" if seconds >= 1 else "<1s", reply))
+        last_reply = next((b.text for b in reversed(self._turn_texts) if b.text.strip()), "")
         self._turn_texts = []
         for card in self._tools.values():
             if not card.done:
                 card.status.set_visible_child_name("cancelled")
                 card.done = True
         self._refresh_meters()
-        self.emit("finished-turn")
+        failed = message.get("is_error") or message.get("subtype", "success") != "success"
+        summary = " ".join(last_reply.split())[:140]
+        self.emit("finished-turn", "error" if failed else "done", summary)
         self.emit("changed")
 
     # ---- meters and MCP ------------------------------------------------
@@ -749,7 +752,9 @@ class ChatView(Gtk.Box):
         self.prompt_slot.append(prompt)
         self.composer.set_visible(False)
         GLib.idle_add(lambda: prompt.focus() or False)
-        self.emit("finished-turn")
+        body = request.get("request") or {}
+        asked = {"AskUserQuestion": "Claude has a question for you", "ExitPlanMode": "Claude has a plan ready for review"}
+        self.emit("finished-turn", "attention", asked.get(tool, f"Claude asks to use {body.get('display_name') or tool}"))
 
     def _on_decided(self, prompt, behaviour: str, data: dict) -> None:
         if not self.agent:

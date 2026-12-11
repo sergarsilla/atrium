@@ -31,7 +31,7 @@ def clean_title(text: str) -> str:
 class TerminalView(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "request": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
@@ -75,7 +75,7 @@ class TerminalView(Gtk.Box):
         self.apply_appearance()
 
         term.connect("child-exited", self._on_child_exited)
-        term.connect("bell", lambda *_: self.emit("finished-turn"))
+        term.connect("bell", lambda *_: self.emit("finished-turn", "attention", ""))
         if hasattr(Vte, "TERMPROP_XTERM_TITLE"):
             term.connect("termprop-changed", self._on_termprop)
         else:
@@ -235,7 +235,7 @@ class TerminalView(Gtk.Box):
         was_busy = self.busy
         self.busy = has_glyph and glyph not in IDLE_GLYPHS
         if was_busy and not self.busy:
-            self.emit("finished-turn")
+            self.emit("finished-turn", "done", "")
         self.emit("changed")
 
     # ---- clipboard, links, drops ----------------------------------------

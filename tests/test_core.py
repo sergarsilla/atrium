@@ -152,3 +152,24 @@ class PromptKeyboardTests(unittest.TestCase):
         prompt.feedback.has_focus = lambda: True
         self.assertFalse(prompt._on_key(None, Gdk.KEY_1, 0, 0))
         self.assertEqual(decisions, [])
+
+
+class SoundTests(unittest.TestCase):
+    def test_every_choice_resolves_or_is_silent(self):
+        from atrium import sounds
+
+        for key, (_label, name) in sounds.CHOICES.items():
+            path = sounds._find(name) if name else None
+            self.assertTrue(path is None or os.path.isfile(path), key)
+        sounds.play("none")  # must be a silent no-op
+        sounds.play("not-a-choice")
+
+    def test_error_bell_is_disabled_by_the_app(self):
+        from atrium.app import Application
+
+        os.environ["ATRIUM_DEV"] = "1"  # never talk to a running user instance
+        app = Application()
+        app.register(None)  # runs startup
+        if app.get_is_remote():
+            self.skipTest("a development instance is already running")
+        self.assertFalse(Gtk.Settings.get_default().get_property("gtk-error-bell"))

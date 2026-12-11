@@ -15,7 +15,7 @@ VIEWS = {"chat": ChatView, "terminal": TerminalView}
 class SessionTab(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "request": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
     }
 
@@ -43,7 +43,7 @@ class SessionTab(Gtk.Box):
         self.view.set_vexpand(True)
         self._handlers = [
             self.view.connect("changed", lambda *_: self.emit("changed")),
-            self.view.connect("finished-turn", lambda *_: self.emit("finished-turn")),
+            self.view.connect("finished-turn", lambda _v, kind, detail: self.emit("finished-turn", kind, detail)),
             self.view.connect("request", lambda _v, what, arg: self.emit("request", what, arg)),
         ]
         self.view_slot.append(self.view)
@@ -94,11 +94,16 @@ class SessionTab(Gtk.Box):
         if self.shell:
             self.shell.terminate()
 
+    def _shell_focused(self) -> bool:
+        root = self.get_root()
+        focus = root.get_focus() if root else None
+        return bool(self.shell and focus and focus.is_ancestor(self.shell))
+
     def copy(self) -> None:
-        self.view.copy()
+        (self.shell if self._shell_focused() else self.view).copy()
 
     def paste(self) -> None:
-        self.view.paste()
+        (self.shell if self._shell_focused() else self.view).paste()
 
     def focus(self) -> None:
         self.view.focus()

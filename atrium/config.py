@@ -21,6 +21,11 @@ DEFAULT_SETTINGS = {
     "claude_path": "",
     "restore_tabs": True,
     "notifications": True,
+    "notify_done": True,
+    "notify_attention": True,
+    "notify_background_only": True,
+    "sound_done": "complete",
+    "sound_attention": "message",
     "scrollback": 20000,
     "default_view": "chat",
 }

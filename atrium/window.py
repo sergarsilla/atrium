@@ -8,7 +8,7 @@ import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
-from . import markdown
+from . import markdown, sounds
 from .home import HomePage
 from .tab import SessionTab
 from .sessions import find_transcript
@@ -310,18 +310,23 @@ class Window(Adw.ApplicationWindow):
         tab.set_loading(page.busy)
         self._sync_chrome()
 
-    def _on_finished_turn(self, page: SessionTab) -> None:
+    def _on_finished_turn(self, page: SessionTab, kind: str, detail: str) -> None:
         tab = self.pages.get(page.session_id)
         if not tab:
             return
+        settings = self.app.settings
         visible = self.is_active() and self.tab_view.get_selected_page() == tab
-        if visible:
+        if not visible:
+            tab.set_needs_attention(True)
+            self._sync_chrome()
+        wanted = settings["notify_attention"] if kind == "attention" else settings["notify_done"]
+        if not wanted or (visible and settings["notify_background_only"]):
             return
-        tab.set_needs_attention(True)
-        self._sync_chrome()
-        if self.app.settings["notifications"] and not self.is_active():
-            note = Gio.Notification.new("Claude is waiting for you")
-            note.set_body(f"{page.title}\n{display_path(page.cwd)}")
+        sounds.play(settings["sound_attention"] if kind == "attention" else settings["sound_done"])
+        if settings["notifications"] and not self.is_active():
+            heading = {"attention": "Claude needs you", "error": "Claude stopped with an error"}.get(kind, "Claude finished")
+            note = Gio.Notification.new(f"{heading}: {page.title}")
+            note.set_body(detail or display_path(page.cwd))
             note.set_default_action_and_target("app.focus-session", GLib.Variant.new_string(page.session_id))
             self.app.send_notification(page.session_id, note)
 

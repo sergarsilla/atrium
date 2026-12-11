@@ -1,0 +1,121 @@
+"""Regression tests for the non-visual core. Run: python3 -P -m unittest discover tests"""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import atrium  # noqa: E402,F401  (pins GI versions)
+from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+
+Adw.init()
+
+from atrium import config, markdown  # noqa: E402
+from atrium.sessions import SessionIndex, parse_session  # noqa: E402
+from atrium.sidebar import Sidebar, UsageMeter  # noqa: E402
+from atrium.transcript import load_history  # noqa: E402
+from atrium.widgets import thumbnail  # noqa: E402
+
+
+def write_jsonl(path: Path, records: list[dict]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
+def tool_use(uid, parent, tool_id):
+    return {"type": "assistant", "uuid": uid, "parentUuid": parent,
+            "message": {"id": "m1", "role": "assistant", "content": [{"type": "tool_use", "id": tool_id, "name": "Bash", "input": {}}]}}
+
+
+def tool_result(uid, parent, tool_id):
+    return {"type": "user", "uuid": uid, "parentUuid": parent,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}]}}
+
+
+class TranscriptTests(unittest.TestCase):
+    def test_parallel_tool_results_off_the_main_branch_are_found(self):
+        # Claude Code chains parallel tool calls (a -> b -> c) but hangs each result off its
+        # own call, so only the last result is on the branch the conversation continues from.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.jsonl"
+            write_jsonl(path, [
+                {"type": "user", "uuid": "u0", "parentUuid": None, "message": {"role": "user", "content": "go"}},
+                tool_use("a", "u0", "t1"), tool_use("b", "a", "t2"), tool_use("c", "b", "t3"),
+                tool_result("r1", "a", "t1"), tool_result("r2", "b", "t2"), tool_result("r3", "c", "t3"),
+                {"type": "assistant", "uuid": "z", "parentUuid": "r3", "message": {"id": "m2", "role": "assistant", "content": [{"type": "text", "text": "done"}]}},
+            ])
+            chain, truncated, results = load_history(path)
+            self.assertFalse(truncated)
+            self.assertEqual(set(results), {"t1", "t2", "t3"})
+            self.assertEqual(chain[-1]["message"]["content"][0]["text"], "done")
+
+    def test_rewound_branch_is_not_rendered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.jsonl"
+            msg = lambda uid, parent, text, kind="user": {"type": kind, "uuid": uid, "parentUuid": parent, "message": {"role": kind, "content": text}}
+            write_jsonl(path, [msg("1", None, "first"), msg("2", "1", "abandoned"), msg("3", "1", "kept")])
+            chain, _, _ = load_history(path)
+            self.assertEqual([r["message"]["content"] for r in chain], ["first", "kept"])
+
+
+class SessionIndexTests(unittest.TestCase):
+    def test_conflict_copies_and_noise_are_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "-p"
+            project.mkdir()
+            sid = "12345678-1234-1234-1234-1234567890ab"
+            write_jsonl(project / f"{sid}.jsonl", [{"type": "user", "cwd": "/p", "message": {"role": "user", "content": "<command-name>x</command-name>"}},
+                                                    {"type": "user", "cwd": "/p", "message": {"role": "user", "content": "real question"}}])
+            (project / f"{sid}.sync-conflict-1.jsonl").write_text((project / f"{sid}.jsonl").read_text())
+            sessions = SessionIndex(Path(tmp)).scan()
+            self.assertEqual([s.id for s in sessions], [sid])
+            self.assertEqual(sessions[0].title, "real question")
+
+
+class StateTests(unittest.TestCase):
+    def test_malformed_state_entries_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(json.dumps({"starred": [[1], 1, "a"], "archived": [None, "b"], "titles": {"x": 5, "y": "ok"}, "width": "big"}))
+            store = config.Store(path, config.DEFAULT_STATE)
+            self.assertEqual(store["width"], config.DEFAULT_STATE["width"])
+            sidebar = Sidebar(store)
+            self.assertEqual((sidebar.starred, sidebar.archived, sidebar.titles), ({"a"}, {"b"}, {"y": "ok"}))
+            sidebar.rename("y", "bad\x00\x1b name")
+            self.assertEqual(sidebar.titles["y"], "bad name")
+            store.save()
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_usage_meter_tolerates_unexpected_shapes(self):
+        meter = UsageMeter()
+        for data in (None, {"rate_limits": "x"}, {"rate_limits": {"five_hour": {"utilization": "n/a"}}}):
+            meter.update(data)
+        meter.update({"rate_limits": {"five_hour": {"utilization": 42}}})
+        self.assertTrue(meter.get_visible())
+
+
+class RenderingTests(unittest.TestCase):
+    def test_links_are_limited_to_web_schemes(self):
+        self.assertTrue(markdown.is_safe_link("https://example.com"))
+        for uri in ("file:///etc/passwd", "ssh://h", "javascript:x", "mailto:a@b"):
+            self.assertFalse(markdown.is_safe_link(uri))
+
+    def test_markup_is_escaped(self):
+        self.assertNotIn("<span foreground", markdown.inline_markup(markdown._parser.parseInline('<span foreground="red">x</span>')[0].children))
+
+    def test_pasted_image_thumbnail_has_fixed_size(self):
+        pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 2400, 1400)
+        pixbuf.fill(0x8080FFFF)
+        ok, data = pixbuf.save_to_bufferv("png", [], [])
+        texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(bytes(data)))
+        for side in (64, 96):
+            widget = thumbnail(texture, side)
+            self.assertEqual(widget.measure(Gtk.Orientation.HORIZONTAL, -1)[:2], (side, side))
+            self.assertEqual(widget.measure(Gtk.Orientation.VERTICAL, -1)[:2], (side, side))
+
+
+if __name__ == "__main__":
+    unittest.main()

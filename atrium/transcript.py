@@ -9,13 +9,28 @@ RENDERED = {"user", "assistant", "system"}
 MAX_MESSAGES = 400
 
 
-def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], bool]:
-    """Return (messages, truncated) along the active branch, oldest first.
+def _tool_results(message) -> list[tuple[str, object, bool]]:
+    content = (message or {}).get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [
+        (block.get("tool_use_id", ""), block.get("content"), bool(block.get("is_error")))
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+
+
+def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], bool, dict]:
+    """Return (messages, truncated, tool results) along the active branch, oldest first.
 
     Transcripts are append-only trees: after a rewind the abandoned branch stays in
     the file, so the conversation is rebuilt by walking parentUuid from the last leaf.
+    Parallel tool calls are chained one after another, but each result hangs off its
+    own call, so all but the last result sit beside the main branch; results are
+    therefore collected from the whole file, keyed by tool_use_id.
     """
     by_uuid: dict[str, dict] = {}
+    results: dict[str, tuple[object, bool]] = {}
     last: str | None = None
     try:
         with path.open("rb") as handle:
@@ -29,6 +44,9 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
                 uid = record.get("uuid")
                 if not uid or record.get("isSidechain"):
                     continue
+                if record.get("type") == "user":
+                    for tool_id, content, is_error in _tool_results(record.get("message")):
+                        results[tool_id] = (content, is_error)
                 by_uuid[uid] = {
                     "type": record.get("type"),
                     "parentUuid": record.get("parentUuid") or record.get("logicalParentUuid"),
@@ -43,7 +61,7 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
                 if record.get("type") in ("user", "assistant"):
                     last = uid
     except OSError:
-        return [], False
+        return [], False, {}
 
     chain: list[dict] = []
     seen: set[str] = set()
@@ -56,4 +74,4 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
         cursor = record["parentUuid"]
     chain.reverse()
     truncated = len(chain) > limit
-    return chain[-limit:], truncated
+    return chain[-limit:], truncated, results

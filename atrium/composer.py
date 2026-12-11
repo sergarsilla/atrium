@@ -8,7 +8,7 @@ import threading
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .widgets import scaled_png
+from .widgets import scaled_png, thumbnail
 
 PERMISSION_MODES = [
     ("default", "Ask before edits"),
@@ -326,14 +326,11 @@ class Composer(Gtk.Box):
             self.thumbs.remove(child)
         for attachment in self.attachments:
             overlay = Gtk.Overlay()
-            picture = Gtk.Picture.new_for_paintable(attachment.texture)
-            picture.set_content_fit(Gtk.ContentFit.COVER)
-            picture.set_size_request(64, 64)
-            picture.add_css_class("thumb")
-            overlay.set_child(picture)
+            overlay.set_child(thumbnail(attachment.texture, 64))
             remove = Gtk.Button(icon_name="window-close-symbolic", halign=Gtk.Align.END, valign=Gtk.Align.START, tooltip_text="Remove")
             remove.add_css_class("circular")
             remove.add_css_class("osd")
+            remove.add_css_class("thumb-remove")
             remove.connect("clicked", lambda _b, a=attachment: self._remove_attachment(a))
             overlay.add_overlay(remove)
             self.thumbs.append(overlay)

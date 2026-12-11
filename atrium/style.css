@@ -173,3 +173,4 @@ button.new-session { padding: 8px 10px; border-radius: 10px; font-weight: 600; }
 .status-mark.healthy { background: var(--success-color); }
 .context-meter block.filled.high { background: var(--atrium-light); }
 .context-meter block.filled.full { background: var(--error-color); }
+button.thumb-remove { min-width: 18px; min-height: 18px; padding: 0; margin: 3px; -gtk-icon-size: 10px; }

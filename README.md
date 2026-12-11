@@ -60,6 +60,12 @@ Fedora and openSUSE if any are missing.
 ATRIUM_DEV=1 ATRIUM_DEBUG=1 python3 -P -m atrium   # separate instance, verbose logs
 ```
 
+Tests (no extra dependencies):
+
+```sh
+python3 -P -m unittest discover -s tests
+```
+
 Settings live in `$XDG_CONFIG_HOME/atrium/settings.json` and window state in
 `$XDG_STATE_HOME/atrium/state.json`.
 

@@ -353,12 +353,12 @@ class ChatView(Gtk.Box):
             return
 
         def work():
-            records, truncated = load_history(path)
-            GLib.idle_add(self._render_history, records, truncated)
+            records, truncated, results = load_history(path)
+            GLib.idle_add(self._render_history, records, truncated, results)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _render_history(self, records: list[dict], truncated: bool) -> bool:
+    def _render_history(self, records: list[dict], truncated: bool, results: dict) -> bool:
         if truncated:
             self.feed.append(Divider("Earlier messages are hidden — open the terminal view to see everything"))
         if not records:
@@ -371,10 +371,25 @@ class ChatView(Gtk.Box):
                 self._render_record(record)
             del queue[:HISTORY_BATCH]
             self._scroll_to_end()
-            return GLib.SOURCE_CONTINUE if queue else GLib.SOURCE_REMOVE
+            if queue:
+                return GLib.SOURCE_CONTINUE
+            self._settle_history_tools(results)
+            return GLib.SOURCE_REMOVE
 
         GLib.idle_add(batch)
         return GLib.SOURCE_REMOVE
+
+    def _settle_history_tools(self, results: dict) -> None:
+        """A saved conversation is finished: no tool card may stay spinning."""
+        for tool_id, card in self._tools.items():
+            if card.done:
+                continue
+            if tool_id in results:
+                content, is_error = results[tool_id]
+                card.set_result(content, is_error)
+            elif not self.busy:
+                card.status.set_visible_child_name("cancelled")
+                card.done = True
 
     def _render_record(self, record: dict) -> None:
         kind = record.get("type")

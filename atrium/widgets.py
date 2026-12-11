@@ -150,12 +150,7 @@ class UserBubble(Gtk.Box):
         if images:
             row = Gtk.Box(spacing=6, halign=Gtk.Align.END)
             for texture in images:
-                picture = Gtk.Picture.new_for_paintable(texture)
-                picture.set_can_shrink(True)
-                picture.set_content_fit(Gtk.ContentFit.COVER)
-                picture.set_size_request(96, 96)
-                picture.add_css_class("thumb")
-                row.append(picture)
+                row.append(thumbnail(texture, 96))
             self.append(row)
         if text:
             label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
@@ -642,6 +637,27 @@ class PlanPrompt(Gtk.Box):
 
     def focus(self) -> None:
         focus_safely(self)
+
+
+def thumbnail(texture: Gdk.Texture, side: int) -> Gtk.Widget:
+    """A fixed-size square preview. Gtk.Picture always requests its paintable's own
+    size, so the image is centre-cropped and scaled to exactly side x side first."""
+    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+    loader.write(texture.save_to_png_bytes().get_data())
+    loader.close()
+    pixbuf = loader.get_pixbuf()
+    edge = min(pixbuf.get_width(), pixbuf.get_height())
+    square = pixbuf.new_subpixbuf((pixbuf.get_width() - edge) // 2, (pixbuf.get_height() - edge) // 2, edge, edge)
+    small = square.scale_simple(side, side, GdkPixbuf.InterpType.BILINEAR)
+    ok, data = small.save_to_bufferv("png", [], [])
+    picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(bytes(data))) if ok else texture)
+    picture.set_can_shrink(True)
+    picture.set_size_request(side, side)
+    picture.set_halign(Gtk.Align.START)
+    picture.set_valign(Gtk.Align.START)
+    picture.add_css_class("thumb")
+    picture.set_overflow(Gtk.Overflow.HIDDEN)
+    return picture
 
 
 def focus_safely(card: Gtk.Widget) -> None:

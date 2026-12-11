@@ -165,7 +165,7 @@ button.context-action:hover { background: alpha(currentColor, 0.06); }
 .section-caption { font-size: 0.82em; font-weight: 700; color: alpha(currentColor, 0.6); }
 button.new-session { padding: 8px 10px; border-radius: 10px; font-weight: 600; }
 .star-mark { color: var(--atrium-light); -gtk-icon-size: 12px; }
-.usage-meter { padding: 10px 14px 14px 14px; border-top: 1px solid alpha(currentColor, 0.08); }
+.usage-meter { padding: 12px 14px; }
 .usage-meter levelbar block.filled { background: var(--atrium-roof); }
 .usage-meter levelbar block.filled.high { background: var(--atrium-light); }
 .usage-meter levelbar block.filled.full { background: var(--error-color); }
@@ -174,3 +174,6 @@ button.new-session { padding: 8px 10px; border-radius: 10px; font-weight: 600; }
 .context-meter block.filled.high { background: var(--atrium-light); }
 .context-meter block.filled.full { background: var(--error-color); }
 button.thumb-remove { min-width: 18px; min-height: 18px; padding: 0; margin: 3px; -gtk-icon-size: 10px; }
+button.view-toggle { padding: 2px 12px; min-height: 26px; font-size: 0.9em; }
+menubutton.usage-warn > button { color: var(--atrium-light); }
+.shell-panel { border-top: 1px solid alpha(currentColor, 0.1); background: var(--view-bg-color); }

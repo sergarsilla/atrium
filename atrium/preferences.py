@@ -14,6 +14,7 @@ SHORTCUTS = (
         ("Search sessions", "<Control><Shift>f"),
         ("Toggle sidebar", "F9"),
         ("Switch chat / terminal view", "<Control><Shift>e"),
+        ("Shell in the session's folder", "<Control>grave"),
     )),
     ("Chat", (
         ("Send", "Return"),

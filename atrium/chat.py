@@ -93,6 +93,7 @@ class ChatView(Gtk.Box):
         self._prompt = None
         self._prompt_queue: list[dict] = []
         self._stick = True
+        self._pin_pending = False
         self._tick_source = 0
         self._turn_texts: list[MarkdownBlock] = []
 
@@ -107,6 +108,9 @@ class ChatView(Gtk.Box):
         adjustment = self.scroller.get_vadjustment()
         adjustment.connect("value-changed", self._on_scrolled)
         adjustment.connect("notify::upper", self._on_content_grew)
+        # The composer grows while typing and shrinks the visible area from below:
+        # keep the latest reply in view when that happens.
+        adjustment.connect("notify::page-size", self._on_content_grew)
 
         previous = next((s for s in app.index_snapshot() if s.cwd == cwd and s.id != session_id), None)
         self.empty = ProjectStart(cwd, previous)
@@ -793,8 +797,18 @@ class ChatView(Gtk.Box):
         self._stick = adjustment.get_value() >= bottom - STICK_THRESHOLD
 
     def _on_content_grew(self, adjustment, _pspec) -> None:
-        if self._stick:
-            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+        # Size and content changes arrive in separate steps of one layout pass; scroll
+        # once it has settled, or the bottom is computed from a stale page size.
+        if self._stick and not self._pin_pending:
+            self._pin_pending = True
+
+            def pin():
+                self._pin_pending = False
+                if self._stick:
+                    adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(pin, priority=GLib.PRIORITY_LOW)
 
     def _scroll_to_end(self) -> None:
         adjustment = self.scroller.get_vadjustment()

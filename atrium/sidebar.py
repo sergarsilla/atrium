@@ -134,11 +134,14 @@ class MoreRow(Gtk.ListBoxRow):
 class UsageMeter(Gtk.Box):
     """The plan's rolling limits as reported by the CLI (5-hour and weekly)."""
 
+    WARN_AT = 85
+
     WINDOWS = (("five_hour", "5-hour limit"), ("seven_day", "Weekly limit"))
 
     def __init__(self):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False, width_request=260)
         self.add_css_class("usage-meter")
+        self.peak = 0.0
         self.rows = {}
         for key, label in self.WINDOWS:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -164,6 +167,7 @@ class UsageMeter(Gtk.Box):
             self.set_visible(False)
             return
         shown = False
+        self.peak = 0.0
         for key, _label in self.WINDOWS:
             box, value, bar = self.rows[key]
             window = limits.get(key)
@@ -176,6 +180,7 @@ class UsageMeter(Gtk.Box):
                 box.set_visible(False)
                 continue
             bar.set_value(min(100.0, used))
+            self.peak = max(self.peak, used)
             value.set_label(f"{used:.0f}%")
             resets = window.get("resets_at")
             when = ""
@@ -259,7 +264,6 @@ class Sidebar(Gtk.Box):
         self.append(scroller)
 
         self.usage = UsageMeter()
-        self.append(self.usage)
 
     # ---- persistence ----------------------------------------------------
 
@@ -306,6 +310,7 @@ class Sidebar(Gtk.Box):
 
     def set_usage(self, data: dict) -> None:
         self.usage.update(data)
+        self.emit("changed")
 
     # ---- data -----------------------------------------------------------
 

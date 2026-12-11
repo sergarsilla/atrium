@@ -7,6 +7,7 @@ from gi.repository import GObject, Gtk
 from .chat import ChatView
 from .page import TerminalView
 from .sessions import find_transcript
+from .shell import ShellPanel
 
 VIEWS = {"chat": ChatView, "terminal": TerminalView}
 
@@ -22,15 +23,22 @@ class SessionTab(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.app = app
         self.view = None
+        self.shell: ShellPanel | None = None
         self._handlers: list[int] = []
         self._switching = False
+        # The session view on top, an optional shell in the same folder underneath.
+        self.view_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        self.paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self.view_slot, vexpand=True)
+        self.paned.set_resize_start_child(True)
+        self.paned.set_shrink_end_child(False)
+        self.append(self.paned)
         self._build(view if view in VIEWS else "chat", session_id, cwd, title, mode, source_id)
 
     def _build(self, kind, session_id, cwd, title, mode, source_id) -> None:
         if self.view:
             for handler in self._handlers:
                 self.view.disconnect(handler)
-            self.remove(self.view)
+            self.view_slot.remove(self.view)
         self.view = VIEWS[kind](self.app, session_id, cwd, title, mode, source_id)
         self.view.set_vexpand(True)
         self._handlers = [
@@ -38,7 +46,28 @@ class SessionTab(Gtk.Box):
             self.view.connect("finished-turn", lambda *_: self.emit("finished-turn")),
             self.view.connect("request", lambda _v, what, arg: self.emit("request", what, arg)),
         ]
-        self.append(self.view)
+        self.view_slot.append(self.view)
+
+    # ---- shell ----------------------------------------------------------
+
+    @property
+    def shell_visible(self) -> bool:
+        return bool(self.shell and self.shell.get_visible())
+
+    def toggle_shell(self) -> None:
+        if self.shell is None:
+            self.shell = ShellPanel(self.app, self.view.cwd, self.toggle_shell)
+            self.paned.set_end_child(self.shell)
+            height = self.get_height() or 700
+            self.paned.set_position(int(height * 0.62))
+        elif self.shell.get_visible():
+            self.shell.set_visible(False)
+            self.view.focus()
+            self.emit("changed")
+            return
+        self.shell.set_visible(True)
+        self.shell.focus()
+        self.emit("changed")
 
     # Delegated state, read by the window and sidebar.
     session_id = property(lambda self: self.view.session_id)
@@ -54,6 +83,8 @@ class SessionTab(Gtk.Box):
 
     def terminate(self) -> None:
         self.view.terminate()
+        if self.shell:
+            self.shell.terminate()
 
     def copy(self) -> None:
         self.view.copy()
@@ -66,6 +97,8 @@ class SessionTab(Gtk.Box):
 
     def apply_appearance(self) -> None:
         self.view.apply_appearance()
+        if self.shell:
+            self.shell.apply_appearance()
 
     def set_title(self, title: str) -> None:
         self.view.set_title(title)

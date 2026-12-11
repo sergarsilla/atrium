@@ -46,7 +46,7 @@ class Window(Adw.ApplicationWindow):
 
     def _build(self) -> None:
         self.sidebar = Sidebar(self.state)
-        self.sidebar.connect("changed", lambda *_: self._apply_titles())
+        self.sidebar.connect("changed", lambda *_: (self._apply_titles(), self._sync_usage()))
         self.sidebar.connect("open-session", lambda _s, sid: self.open_session(sid))
         self.sidebar.connect("new-in-folder", lambda _s, cwd: self.new_session(cwd))
         self.sidebar.connect("session-menu", self._on_session_menu)
@@ -62,6 +62,10 @@ class Window(Adw.ApplicationWindow):
         menu.append("Keyboard Shortcuts", "app.shortcuts")
         menu.append("About Atrium", "app.about")
         side_header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Main Menu"))
+        usage_popover = Gtk.Popover(child=self.sidebar.usage)
+        self.usage_button = Gtk.MenuButton(icon_name="atrium-usage-symbolic", popover=usage_popover, tooltip_text="Plan usage", visible=False)
+        self.usage_button.update_property([Gtk.AccessibleProperty.LABEL], ["Plan usage"])
+        side_header.pack_end(self.usage_button)
 
         side_view = Adw.ToolbarView(content=self.sidebar)
         side_view.add_top_bar(side_header)
@@ -80,9 +84,22 @@ class Window(Adw.ApplicationWindow):
         folder_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open Project Folder")
         folder_button.set_action_name("win.open-project-folder")
         content_header.pack_end(folder_button)
-        self.view_button = Gtk.Button(icon_name="atrium-terminal-symbolic", tooltip_text="Switch to Terminal View (Ctrl+Shift+E)")
-        self.view_button.set_action_name("win.toggle-view")
-        content_header.pack_end(self.view_button)
+        self.shell_button = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic", tooltip_text="Shell in this folder (Ctrl+`)")
+        self.shell_button.update_property([Gtk.AccessibleProperty.LABEL], ["Shell in this folder"])
+        self.shell_button.connect("toggled", self._on_shell_toggled)
+        content_header.pack_end(self.shell_button)
+
+        # Chat | CLI: the same session as Atrium's chat or as Claude Code's own terminal UI.
+        self.view_switch = Gtk.Box(valign=Gtk.Align.CENTER)
+        self.view_switch.add_css_class("linked")
+        self.chat_toggle = Gtk.ToggleButton(label="Chat", tooltip_text="Chat view (Ctrl+Shift+E)")
+        self.cli_toggle = Gtk.ToggleButton(label="CLI", group=self.chat_toggle, tooltip_text="Claude Code's terminal UI (Ctrl+Shift+E)")
+        for button in (self.chat_toggle, self.cli_toggle):
+            button.add_css_class("view-toggle")
+            self.view_switch.append(button)
+        self.chat_toggle.connect("toggled", self._on_view_toggled)
+        self._syncing_chrome = False
+        content_header.pack_end(self.view_switch)
 
         empty = HomePage(display_path)
         empty.connect("new-in-folder", lambda _h, cwd: self.new_session(cwd))
@@ -122,6 +139,7 @@ class Window(Adw.ApplicationWindow):
             "zoom-reset": lambda *_: self._zoom(None),
             "open-project-folder": lambda *_: self._open_folder(self._current_cwd()),
             "toggle-view": lambda *_: self._with_page(lambda p: self.switch_view(p)),
+            "toggle-shell": lambda *_: self._with_page(lambda p: p.toggle_shell()),
         }
         for name, callback in simple.items():
             action = Gio.SimpleAction.new(name, None)
@@ -233,6 +251,27 @@ class Window(Adw.ApplicationWindow):
         self._sync_chrome()
         self._save_tabs()
 
+    def _on_view_toggled(self, _button) -> None:
+        if self._syncing_chrome:
+            return
+        tab = self.tab_view.get_selected_page()
+        if tab and (tab.get_child().kind == "chat") != self.chat_toggle.get_active():
+            self.switch_view(tab.get_child())
+            GLib.idle_add(lambda: self._sync_chrome() or False)  # snap back if the switch was cancelled
+
+    def _on_shell_toggled(self, button) -> None:
+        if self._syncing_chrome:
+            return
+        tab = self.tab_view.get_selected_page()
+        if tab and tab.get_child().shell_visible != button.get_active():
+            tab.get_child().toggle_shell()
+
+    def _sync_usage(self) -> None:
+        meter = self.sidebar.usage
+        self.usage_button.set_visible(meter.get_visible())
+        warn = meter.peak >= meter.WARN_AT
+        (self.usage_button.add_css_class if warn else self.usage_button.remove_css_class)("usage-warn")
+
     def _on_page_request(self, page: SessionTab, what: str, arg: str) -> None:
         if what == "new-session":
             self.new_session(page.cwd)
@@ -299,18 +338,19 @@ class Window(Adw.ApplicationWindow):
         if tab:
             page = tab.get_child()
             self.content_title.set_title(page.title)
-            chat = page.kind == "chat"
-            self.view_button.set_icon_name("atrium-terminal-symbolic" if chat else "atrium-chat-symbolic")
-            label = "Switch to Terminal View" if chat else "Switch to Chat View"
-            self.view_button.set_tooltip_text(label + " (Ctrl+Shift+E)")
-            self.view_button.update_property([Gtk.AccessibleProperty.LABEL], [label])
-            self.view_button.set_visible(True)
+            self._syncing_chrome = True
+            (self.chat_toggle if page.kind == "chat" else self.cli_toggle).set_active(True)
+            self.shell_button.set_active(page.shell_visible)
+            self._syncing_chrome = False
+            self.view_switch.set_visible(True)
+            self.shell_button.set_visible(True)
             self.content_title.set_subtitle(display_path(page.cwd))
             self.set_title(f"{page.title} — Atrium")
         else:
             self.content_title.set_title("Atrium")
             self.content_title.set_subtitle("")
-            self.view_button.set_visible(False)
+            self.view_switch.set_visible(False)
+            self.shell_button.set_visible(False)
             self.set_title("Atrium")
         status = {}
         for sid, page_tab in self.pages.items():

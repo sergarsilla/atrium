@@ -18,6 +18,7 @@ DEFAULT_SETTINGS = {
     "restore_tabs": True,
     "notifications": True,
     "scrollback": 20000,
+    "default_view": "chat",
 }
 
 DEFAULT_STATE = {

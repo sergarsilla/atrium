@@ -8,7 +8,7 @@ import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
-from .page import SessionPage
+from .tab import SessionTab
 from .sessions import find_transcript
 from .sidebar import Sidebar, display_path
 
@@ -75,6 +75,9 @@ class Window(Adw.ApplicationWindow):
         folder_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open Project Folder")
         folder_button.set_action_name("win.open-project-folder")
         content_header.pack_end(folder_button)
+        self.view_button = Gtk.Button(icon_name="utilities-terminal-symbolic", tooltip_text="Switch to Terminal View (Ctrl+Shift+E)")
+        self.view_button.set_action_name("win.toggle-view")
+        content_header.pack_end(self.view_button)
 
         empty = Adw.StatusPage(
             icon_name="utilities-terminal-symbolic",
@@ -120,6 +123,7 @@ class Window(Adw.ApplicationWindow):
             "zoom-out": lambda *_: self._zoom(-0.1),
             "zoom-reset": lambda *_: self._zoom(None),
             "open-project-folder": lambda *_: self._open_folder(self._current_cwd()),
+            "toggle-view": lambda *_: self._with_page(lambda p: p.switch_view()),
         }
         for name, callback in simple.items():
             action = Gio.SimpleAction.new(name, None)
@@ -140,10 +144,11 @@ class Window(Adw.ApplicationWindow):
 
     # ---- sessions -------------------------------------------------------
 
-    def _make_page(self, session_id: str, cwd: str, title: str, mode: str, source_id: str | None = None, select=True):
-        page_widget = SessionPage(self.app, session_id, cwd, title, mode, source_id)
+    def _make_page(self, session_id: str, cwd: str, title: str, mode: str, source_id: str | None = None, select=True, view=None):
+        page_widget = SessionTab(self.app, session_id, cwd, title, mode, source_id, view or self.app.settings["default_view"])
         page_widget.connect("changed", self._on_page_changed)
         page_widget.connect("finished-turn", self._on_finished_turn)
+        page_widget.connect("request", self._on_page_request)
         tab = self.tab_view.append(page_widget)
         tab.set_title(title)
         tab.set_tooltip(f"{title}\n{display_path(cwd)}")
@@ -203,7 +208,7 @@ class Window(Adw.ApplicationWindow):
             if not sid or not cwd or sid in self.pages:
                 continue
             mode = "resume" if find_transcript(sid, root) else "new"
-            self._make_page(sid, cwd, title, mode, select=False)
+            self._make_page(sid, cwd, title, mode, select=False, view=entry.get("view"))
         target = self.pages.get(active) or (self.tab_view.get_nth_page(0) if self.tab_view.get_n_pages() else None)
         if target:
             self.tab_view.set_selected_page(target)
@@ -218,11 +223,17 @@ class Window(Adw.ApplicationWindow):
             page.start()
             tab.set_needs_attention(False)
             self.app.withdraw_notification(page.session_id)
-            GLib.idle_add(lambda: page.terminal.grab_focus() and False)
+            GLib.idle_add(lambda: page.focus() or False)
         self._sync_chrome()
         self._save_tabs()
 
-    def _on_page_changed(self, page: SessionPage) -> None:
+    def _on_page_request(self, page: SessionTab, what: str) -> None:
+        if what == "new-session":
+            self.new_session(page.cwd)
+        elif what == "terminal":
+            page.switch_view()
+
+    def _on_page_changed(self, page: SessionTab) -> None:
         tab = self.pages.get(page.session_id)
         if not tab:
             return
@@ -231,7 +242,7 @@ class Window(Adw.ApplicationWindow):
         tab.set_loading(page.busy)
         self._sync_chrome()
 
-    def _on_finished_turn(self, page: SessionPage) -> None:
+    def _on_finished_turn(self, page: SessionTab) -> None:
         tab = self.pages.get(page.session_id)
         if not tab:
             return
@@ -259,11 +270,16 @@ class Window(Adw.ApplicationWindow):
         if tab:
             page = tab.get_child()
             self.content_title.set_title(page.title)
+            chat = page.kind == "chat"
+            self.view_button.set_icon_name("utilities-terminal-symbolic" if chat else "chat-bubbles-text-symbolic")
+            self.view_button.set_tooltip_text(("Switch to Terminal View" if chat else "Switch to Chat View") + " (Ctrl+Shift+E)")
+            self.view_button.set_visible(True)
             self.content_title.set_subtitle(display_path(page.cwd))
             self.set_title(f"{page.title} — Atrium")
         else:
             self.content_title.set_title("Atrium")
             self.content_title.set_subtitle("")
+            self.view_button.set_visible(False)
             self.set_title("Atrium")
         status = {}
         for sid, page_tab in self.pages.items():
@@ -355,7 +371,7 @@ class Window(Adw.ApplicationWindow):
         tabs = []
         for i in range(self.tab_view.get_n_pages()):
             page = self.tab_view.get_nth_page(i).get_child()
-            tabs.append({"id": page.session_id, "cwd": page.cwd, "title": page.title})
+            tabs.append({"id": page.session_id, "cwd": page.cwd, "title": page.title, "view": page.kind})
         selected = self.tab_view.get_selected_page()
         self.state["tabs"] = tabs
         self.state["active"] = selected.get_child().session_id if selected else None
@@ -385,6 +401,11 @@ class Window(Adw.ApplicationWindow):
     def _apply_scan(self, sessions):
         self._scanning = False
         self.sidebar.set_sessions(sessions)
+        titles = {s.id: s.title for s in sessions}
+        for sid, tab in self.pages.items():
+            page = tab.get_child()
+            if page.kind == "chat" and titles.get(sid):
+                page.set_title(titles[sid])
         return GLib.SOURCE_REMOVE
 
     def _tick(self) -> bool:

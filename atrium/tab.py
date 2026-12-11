@@ -1,0 +1,99 @@
+"""A session tab that can show the same conversation as a chat or as the real terminal UI."""
+
+from __future__ import annotations
+
+from gi.repository import GObject, Gtk
+
+from .chat import ChatView
+from .page import TerminalView
+from .sessions import find_transcript
+
+VIEWS = {"chat": ChatView, "terminal": TerminalView}
+
+
+class SessionTab(Gtk.Box):
+    __gsignals__ = {
+        "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "request": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+    }
+
+    def __init__(self, app, session_id: str, cwd: str, title: str, mode: str, source_id: str | None, view: str):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.app = app
+        self.view = None
+        self._handlers: list[int] = []
+        self._switching = False
+        self._build(view if view in VIEWS else "chat", session_id, cwd, title, mode, source_id)
+
+    def _build(self, kind, session_id, cwd, title, mode, source_id) -> None:
+        if self.view:
+            for handler in self._handlers:
+                self.view.disconnect(handler)
+            self.remove(self.view)
+        self.view = VIEWS[kind](self.app, session_id, cwd, title, mode, source_id)
+        self.view.set_vexpand(True)
+        self._handlers = [
+            self.view.connect("changed", lambda *_: self.emit("changed")),
+            self.view.connect("finished-turn", lambda *_: self.emit("finished-turn")),
+            self.view.connect("request", lambda _v, what: self.emit("request", what)),
+        ]
+        self.append(self.view)
+
+    # Delegated state, read by the window and sidebar.
+    session_id = property(lambda self: self.view.session_id)
+    cwd = property(lambda self: self.view.cwd)
+    title = property(lambda self: self.view.title)
+    running = property(lambda self: self.view.running)
+    busy = property(lambda self: self.view.busy)
+    kind = property(lambda self: self.view.kind)
+
+    def start(self) -> None:
+        self.view.start()
+
+    def terminate(self) -> None:
+        self.view.terminate()
+
+    def copy(self) -> None:
+        self.view.copy()
+
+    def paste(self) -> None:
+        self.view.paste()
+
+    def focus(self) -> None:
+        self.view.focus()
+
+    def apply_appearance(self) -> None:
+        self.view.apply_appearance()
+
+    def set_title(self, title: str) -> None:
+        self.view.set_title(title)
+
+    def switch_view(self) -> None:
+        """Stop the current process, then resume the same session in the other view."""
+        if self._switching:
+            return
+        target = "terminal" if self.view.kind == "chat" else "chat"
+        sid, cwd, title = self.view.session_id, self.view.cwd, self.view.title
+
+        def rebuild():
+            mode = "resume" if find_transcript(sid, self.app.projects_root) else "new"
+            self._build(target, sid, cwd, title, mode, None)
+            self._switching = False
+            self.view.start()
+            self.view.focus()
+            self.emit("changed")
+
+        if not self.view.running:
+            rebuild()
+            return
+        self._switching = True
+        view = self.view
+
+        def on_changed(*_):
+            if not view.running:
+                view.disconnect(handler)
+                rebuild()
+
+        handler = view.connect("changed", on_changed)
+        view.terminate()

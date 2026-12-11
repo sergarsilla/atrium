@@ -6,6 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Vte", "3.91")
+gi.require_version("GtkSource", "5")
 
 APP_ID = "app.atrium.Atrium"
 VERSION = "0.1.0"

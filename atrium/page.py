@@ -22,11 +22,14 @@ IDLE_GLYPHS = ("✳",)
 log = logging.getLogger(__name__)
 
 
-class SessionPage(Gtk.Box):
+class TerminalView(Gtk.Box):
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "finished-turn": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "request": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
+
+    kind = "terminal"
 
     def __init__(self, app, session_id: str, cwd: str, title: str, mode: str, source_id: str | None = None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
@@ -176,6 +179,12 @@ class SessionPage(Gtk.Box):
         self.terminal.reset(True, True)
         self.app.environment.set_override(self.app.settings["claude_path"])
         self._spawn()
+
+    def focus(self) -> None:
+        self.terminal.grab_focus()
+
+    def set_title(self, title: str) -> None:
+        pass  # the terminal title comes from Claude Code itself
 
     def terminate(self) -> None:
         if self.pid:

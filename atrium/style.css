@@ -18,3 +18,70 @@
   padding-top: 6px;
   padding-bottom: 6px;
 }
+
+/* ---- chat ---- */
+.feed { padding: 24px 20px 32px 20px; }
+.assistant-text label { line-height: 1.45; }
+.markdown .md-heading { margin-top: 6px; }
+.markdown .md-marker { min-width: 18px; opacity: 0.7; }
+.md-quote { border-left: 3px solid alpha(currentColor, 0.25); padding-left: 12px; opacity: 0.85; }
+
+.user-bubble {
+  background: alpha(currentColor, 0.07);
+  border-radius: 18px;
+  padding: 10px 16px;
+  margin-left: 64px;
+}
+.user-bubble label { line-height: 1.4; }
+.thumb { border-radius: 10px; }
+
+.code-block {
+  background: alpha(currentColor, 0.05);
+  border: 1px solid alpha(currentColor, 0.08);
+  border-radius: 12px;
+}
+.code-block textview, .code-block textview text { background: transparent; }
+.code-view { font-size: 0.92em; }
+
+.md-table-frame { border: 1px solid alpha(currentColor, 0.12); border-radius: 10px; }
+.md-cell { padding: 7px 12px; border-bottom: 1px solid alpha(currentColor, 0.08); border-right: 1px solid alpha(currentColor, 0.06); }
+.md-head { background: alpha(currentColor, 0.05); }
+
+.thinking expander title { font-size: 0.9em; }
+.thinking-text { opacity: 0.7; font-size: 0.92em; margin-top: 6px; }
+
+.tool-card { border-radius: 10px; }
+.tool-header { padding: 4px 8px; border-radius: 10px; min-height: 0; }
+.tool-name { font-weight: 600; font-size: 0.92em; }
+.tool-summary { font-family: monospace; font-size: 0.88em; opacity: 0.7; }
+.tool-body { padding: 6px 8px 10px 32px; }
+.tool-card.failed .tool-name { color: @error_color; }
+image.success { color: @success_color; }
+image.error { color: @error_color; }
+
+.turn-footer { opacity: 0.8; }
+.notice { border-radius: 12px; padding: 10px 14px; background: alpha(@accent_bg_color, 0.10); }
+.notice.error { background: alpha(@error_bg_color, 0.14); }
+.notice.warning { background: alpha(@warning_bg_color, 0.16); }
+
+.chat-bottom { padding: 0 16px 14px 16px; }
+.status-line { padding: 0 6px; }
+.todo-panel { background: alpha(currentColor, 0.04); border-radius: 12px; padding: 8px 12px; }
+
+.composer {
+  background: @card_bg_color;
+  border: 1px solid alpha(currentColor, 0.12);
+  border-radius: 20px;
+  padding: 12px 12px 8px 14px;
+  box-shadow: 0 1px 3px alpha(black, 0.12);
+}
+.composer-text, .composer-text text { background: transparent; font-size: 1.02em; }
+.composer dropdown > button { min-height: 28px; padding: 0 8px; font-size: 0.9em; }
+.send-button { min-width: 34px; min-height: 34px; }
+
+.prompt-card {
+  background: @card_bg_color;
+  border: 1px solid alpha(@accent_color, 0.45);
+  border-radius: 18px;
+  padding: 16px;
+}

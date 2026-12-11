@@ -18,16 +18,18 @@ fi
 if ! python3 - <<'PY' 2>/dev/null
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("Vte", "3.91")
-from gi.repository import Adw, Gtk, Vte
+gi.require_version("GtkSource", "5")
+from gi.repository import Adw, Gtk, GtkSource, Vte
+import markdown_it
 assert Adw.MINOR_VERSION >= 5, "libadwaita >= 1.5 required"
 PY
 then
   cat >&2 <<'MSG'
-Missing dependencies: Python GObject, GTK 4, libadwaita >= 1.5 and VTE for GTK 4.
-  Arch:          sudo pacman -S --needed python-gobject gtk4 libadwaita vte4
-  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91
-  Fedora:        sudo dnf install python3-gobject gtk4 libadwaita vte291-gtk4
-  openSUSE:      sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Vte-3_91
+Missing dependencies: Python GObject, GTK 4, libadwaita >= 1.5, VTE for GTK 4, GtkSourceView 5 and markdown-it-py.
+  Arch:          sudo pacman -S --needed python-gobject gtk4 libadwaita vte4 gtksourceview5 python-markdown-it-py
+  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 gir1.2-gtksource-5 python3-markdown-it
+  Fedora:        sudo dnf install python3-gobject gtk4 libadwaita vte291-gtk4 gtksourceview5 python3-markdown-it-py
+  openSUSE:      sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Vte-3_91 typelib-1_0-GtkSource-5 python3-markdown-it-py
 MSG
   exit 1
 fi

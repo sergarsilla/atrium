@@ -23,6 +23,7 @@ ACCELS = {
     "win.paste": ["<Control><Shift>v"],
     "win.search": ["<Control><Shift>f"],
     "win.toggle-sidebar": ["F9"],
+    "win.toggle-view": ["<Control><Shift>e"],
     "win.zoom-in": ["<Control>plus", "<Control>equal", "<Control>KP_Add"],
     "win.zoom-out": ["<Control>minus", "<Control>KP_Subtract"],
     "win.zoom-reset": ["<Control>0", "<Control>KP_0"],

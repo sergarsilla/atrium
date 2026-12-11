@@ -13,11 +13,12 @@ SHORTCUTS = (
         ("Go to tab 1–9", "<Alt>1"),
         ("Search sessions", "<Control><Shift>f"),
         ("Toggle sidebar", "F9"),
+        ("Switch chat / terminal view", "<Control><Shift>e"),
     )),
     ("Terminal", (
         ("Copy", "<Control><Shift>c"),
         ("Paste text", "<Control><Shift>v"),
-        ("Paste image (handled by Claude Code)", "<Control>v"),
+        ("Paste image", "<Control>v"),
         ("Open link", "<Control>Button1"),
         ("Zoom in / out / reset", "<Control>plus"),
     )),
@@ -68,6 +69,11 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
         behaviour = Adw.PreferencesGroup(title="Behaviour")
         page.add(behaviour)
+        views = Gtk.StringList.new(["Chat", "Terminal"])
+        view_row = Adw.ComboRow(title="Open sessions in", subtitle="Switch any tab with Ctrl+Shift+E", model=views)
+        view_row.set_selected(0 if settings["default_view"] == "chat" else 1)
+        view_row.connect("notify::selected", lambda row, _p: self._set("default_view", "chat" if row.get_selected() == 0 else "terminal"))
+        behaviour.add(view_row)
         restore = Adw.SwitchRow(title="Reopen tabs on start", subtitle="Sessions resume when their tab is first shown", active=settings["restore_tabs"])
         restore.connect("notify::active", lambda row, _p: self._set("restore_tabs", row.get_active()))
         behaviour.add(restore)

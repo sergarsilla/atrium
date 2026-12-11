@@ -1,0 +1,456 @@
+"""Message input: multi-line text, attachments, slash commands, @-mentions, mode and model pickers."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
+
+from .widgets import scaled_png
+
+PERMISSION_MODES = [
+    ("default", "Ask before edits"),
+    ("acceptEdits", "Edit automatically"),
+    ("plan", "Plan mode"),
+    ("auto", "Auto mode"),
+    ("bypassPermissions", "Bypass permissions"),
+]
+MAX_INPUT_HEIGHT = 240
+MAX_SUGGESTIONS = 8
+FILE_SCAN_LIMIT = 20000
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".next", ".cache"}
+
+
+def project_files(root: str) -> list[str]:
+    """Prefer git's view of the project (respects .gitignore), fall back to a bounded walk."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, timeout=5, check=True,
+        ).stdout.decode(errors="replace")
+        files = [line for line in out.splitlines() if line]
+        if files:
+            return files[:FILE_SCAN_LIMIT]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    found: list[str] = []
+    for current, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+        for name in names:
+            found.append(os.path.relpath(os.path.join(current, name), root))
+            if len(found) >= FILE_SCAN_LIMIT:
+                return found
+    return found
+
+
+class Attachment(GObject.Object):
+    def __init__(self, texture: Gdk.Texture, png: bytes):
+        super().__init__()
+        self.texture = texture
+        self.png = png
+
+
+class Composer(Gtk.Box):
+    __gsignals__ = {
+        "submit": (GObject.SignalFlags.RUN_FIRST, None, (str, object)),
+        "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "model-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+    }
+
+    def __init__(self, cwd: str):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.add_css_class("composer")
+        self.cwd = cwd
+        self.busy = False
+        self.commands: list[dict] = []
+        self.models: list[dict] = []
+        self.attachments: list[Attachment] = []
+        self._files: list[str] | None = None
+        self._suggest_kind: str | None = None
+        self._syncing = False
+
+        self.thumbs = Gtk.Box(spacing=6, visible=False)
+        self.append(self.thumbs)
+
+        overlay = Gtk.Overlay()
+        self.buffer = Gtk.TextBuffer()
+        self.buffer.connect("changed", self._on_changed)
+        self.text = Gtk.TextView(
+            buffer=self.buffer,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            accepts_tab=False,
+            top_margin=4,
+            bottom_margin=4,
+            left_margin=2,
+            right_margin=2,
+        )
+        self.text.add_css_class("composer-text")
+        scroller = Gtk.ScrolledWindow(
+            child=self.text,
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            propagate_natural_height=True,
+            max_content_height=MAX_INPUT_HEIGHT,
+        )
+        overlay.set_child(scroller)
+        self.placeholder = Gtk.Label(label="Reply to Claude…", xalign=0, valign=Gtk.Align.START, margin_top=4, margin_start=4, can_target=False)
+        self.placeholder.add_css_class("dim-label")
+        overlay.add_overlay(self.placeholder)
+        self.append(overlay)
+
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        self.text.add_controller(keys)
+
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.connect("drop", self._on_drop)
+        self.text.add_controller(drop)
+
+        bar = Gtk.Box(spacing=4)
+        attach = Gtk.Button(icon_name="mail-attachment-symbolic", tooltip_text="Attach images")
+        attach.add_css_class("flat")
+        attach.add_css_class("circular")
+        attach.connect("clicked", lambda *_: self._pick_images())
+        bar.append(attach)
+
+        self.mode_list = Gtk.StringList.new([label for _, label in PERMISSION_MODES])
+        self.mode_drop = Gtk.DropDown(model=self.mode_list, tooltip_text="Permission mode (Shift+Tab)")
+        self.mode_drop.add_css_class("flat")
+        self.mode_drop.connect("notify::selected", self._on_mode_selected)
+        bar.append(self.mode_drop)
+
+        self.model_list = Gtk.StringList.new(["Model"])
+        self.model_drop = Gtk.DropDown(model=self.model_list, tooltip_text="Model")
+        self.model_drop.add_css_class("flat")
+        self.model_drop.set_sensitive(False)
+        self.model_drop.connect("notify::selected", self._on_model_selected)
+        bar.append(self.model_drop)
+
+        bar.append(Gtk.Box(hexpand=True))
+        self.hint = Gtk.Label()
+        self.hint.add_css_class("caption")
+        self.hint.add_css_class("dim-label")
+        bar.append(self.hint)
+
+        self.send = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Send (Enter)")
+        self.send.add_css_class("circular")
+        self.send.add_css_class("suggested-action")
+        self.send.add_css_class("send-button")
+        self.send.connect("clicked", lambda *_: self._on_send_clicked())
+        bar.append(self.send)
+        self.append(bar)
+
+        self.popover = Gtk.Popover(has_arrow=False, autohide=False, position=Gtk.PositionType.TOP, halign=Gtk.Align.START)
+        self.popover.add_css_class("menu")
+        self.suggestions = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
+        self.suggestions.connect("row-activated", lambda _l, row: self._apply_suggestion(row))
+        self.popover.set_child(self.suggestions)
+        self.popover.set_parent(self)
+
+        self._update_placeholder()
+        self._sync_send()
+
+    # ---- state from the agent ------------------------------------------
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self._sync_send()
+
+    def set_commands(self, commands: list[dict]) -> None:
+        self.commands = sorted(commands, key=lambda c: c.get("name", ""))
+
+    def set_models(self, models: list[dict], current: str | None) -> None:
+        self.models = models
+        self._syncing = True
+        self.model_list.splice(0, self.model_list.get_n_items(), [m.get("displayName") or m.get("value", "") for m in models] or ["Model"])
+        index = next((i for i, m in enumerate(models) if current and current in (m.get("value"), m.get("resolvedModel"))), 0)
+        self.model_drop.set_selected(index)
+        self.model_drop.set_sensitive(bool(models))
+        self._syncing = False
+
+    def set_mode(self, mode: str) -> None:
+        index = next((i for i, (value, _) in enumerate(PERMISSION_MODES) if value == mode), None)
+        if index is not None and index != self.mode_drop.get_selected():
+            self._syncing = True
+            self.mode_drop.set_selected(index)
+            self._syncing = False
+
+    def set_hint(self, text: str) -> None:
+        self.hint.set_label(text)
+
+    def focus(self) -> None:
+        self.text.grab_focus()
+
+    def insert_text(self, text: str) -> None:
+        self.buffer.insert_at_cursor(text)
+        self.text.grab_focus()
+
+    # ---- sending --------------------------------------------------------
+
+    def _text(self) -> str:
+        return self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), False)
+
+    def _on_send_clicked(self) -> None:
+        if self.busy and not self._text().strip() and not self.attachments:
+            self.emit("stop")
+        else:
+            self._submit()
+
+    def _submit(self) -> None:
+        text = self._text().strip()
+        if not text and not self.attachments:
+            return
+        attachments = list(self.attachments)
+        self.buffer.set_text("")
+        self.attachments.clear()
+        self._render_thumbs()
+        self.popover.popdown()
+        self.emit("submit", text, attachments)
+
+    def _sync_send(self) -> None:
+        stop = self.busy and not self._text().strip() and not self.attachments
+        self.send.set_icon_name("media-playback-stop-symbolic" if stop else "go-up-symbolic")
+        self.send.set_tooltip_text("Stop (Esc)" if stop else "Send (Enter)")
+        if stop:
+            self.send.remove_css_class("suggested-action")
+            self.send.add_css_class("destructive-action")
+        else:
+            self.send.remove_css_class("destructive-action")
+            self.send.add_css_class("suggested-action")
+
+    def _on_mode_selected(self, *_):
+        if not self._syncing:
+            self.emit("mode-changed", PERMISSION_MODES[self.mode_drop.get_selected()][0])
+
+    def _on_model_selected(self, *_):
+        index = self.model_drop.get_selected()
+        if not self._syncing and 0 <= index < len(self.models):
+            self.emit("model-changed", self.models[index].get("value", ""))
+
+    def cycle_mode(self) -> None:
+        self.mode_drop.set_selected((self.mode_drop.get_selected() + 1) % 4)
+
+    # ---- keyboard -------------------------------------------------------
+
+    def _on_key(self, _controller, keyval, _code, state) -> bool:
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        if self.popover.get_visible():
+            if keyval in (Gdk.KEY_Down, Gdk.KEY_Up):
+                self._move_selection(1 if keyval == Gdk.KEY_Down else -1)
+                return True
+            if keyval in (Gdk.KEY_Tab, Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                row = self.suggestions.get_selected_row()
+                if row:
+                    self._apply_suggestion(row)
+                    return True
+            if keyval == Gdk.KEY_Escape:
+                self.popover.popdown()
+                return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not shift:
+            self._submit()
+            return True
+        if keyval == Gdk.KEY_Escape and self.busy:
+            self.emit("stop")
+            return True
+        if keyval == Gdk.KEY_ISO_Left_Tab or (keyval == Gdk.KEY_Tab and shift):
+            self.cycle_mode()
+            return True
+        if ctrl and not shift and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+            return self.paste_image_if_any()
+        return False
+
+    # ---- images ---------------------------------------------------------
+
+    def paste(self) -> None:
+        if not self.paste_image_if_any():
+            self.text.emit("paste-clipboard")
+
+    def paste_image_if_any(self) -> bool:
+        clipboard = self.get_clipboard()
+        formats = clipboard.get_formats()
+        if not formats.contain_gtype(Gdk.Texture):
+            return False
+
+        def done(cb, result):
+            try:
+                texture = cb.read_texture_finish(result)
+            except GLib.Error:
+                return
+            if texture:
+                self.add_image(texture)
+
+        clipboard.read_texture_async(None, done)
+        return True
+
+    def add_image(self, texture: Gdk.Texture) -> None:
+        self.attachments.append(Attachment(texture, scaled_png(texture)))
+        self._render_thumbs()
+        self._sync_send()
+
+    def _render_thumbs(self) -> None:
+        while child := self.thumbs.get_first_child():
+            self.thumbs.remove(child)
+        for attachment in self.attachments:
+            overlay = Gtk.Overlay()
+            picture = Gtk.Picture.new_for_paintable(attachment.texture)
+            picture.set_content_fit(Gtk.ContentFit.COVER)
+            picture.set_size_request(64, 64)
+            picture.add_css_class("thumb")
+            overlay.set_child(picture)
+            remove = Gtk.Button(icon_name="window-close-symbolic", halign=Gtk.Align.END, valign=Gtk.Align.START, tooltip_text="Remove")
+            remove.add_css_class("circular")
+            remove.add_css_class("osd")
+            remove.connect("clicked", lambda _b, a=attachment: self._remove_attachment(a))
+            overlay.add_overlay(remove)
+            self.thumbs.append(overlay)
+        self.thumbs.set_visible(bool(self.attachments))
+
+    def _remove_attachment(self, attachment: Attachment) -> None:
+        self.attachments.remove(attachment)
+        self._render_thumbs()
+        self._sync_send()
+
+    def _pick_images(self) -> None:
+        dialog = Gtk.FileDialog(title="Attach Images")
+        image_filter = Gtk.FileFilter(name="Images")
+        image_filter.add_mime_type("image/*")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(image_filter)
+        dialog.set_filters(filters)
+
+        def done(dlg, result):
+            try:
+                files = dlg.open_multiple_finish(result)
+            except GLib.Error:
+                return
+            for i in range(files.get_n_items()):
+                self._load_image_file(files.get_item(i))
+
+        dialog.open_multiple(self.get_root(), None, done)
+
+    def _load_image_file(self, gfile: Gio.File) -> bool:
+        try:
+            self.add_image(Gdk.Texture.new_from_file(gfile))
+            return True
+        except GLib.Error:
+            return False
+
+    def _on_drop(self, _target, value, _x, _y) -> bool:
+        paths = []
+        for gfile in value.get_files():
+            info_type = (gfile.query_info("standard::content-type", Gio.FileQueryInfoFlags.NONE, None).get_content_type() if gfile.query_exists(None) else "")
+            if info_type.startswith("image/") and self._load_image_file(gfile):
+                continue
+            if gfile.get_path():
+                paths.append(self._mention(gfile.get_path()))
+        if paths:
+            self.insert_text(" ".join(paths) + " ")
+        return True
+
+    def _mention(self, path: str) -> str:
+        rel = os.path.relpath(path, self.cwd)
+        target = rel if not rel.startswith("..") else path
+        return f"@{target}" if " " not in target else f'"{target}"'
+
+    # ---- suggestions ----------------------------------------------------
+
+    def _on_changed(self, *_):
+        self._update_placeholder()
+        self._sync_send()
+        self._update_suggestions()
+
+    def _update_placeholder(self) -> None:
+        self.placeholder.set_visible(self.buffer.get_char_count() == 0)
+
+    def _current_token(self) -> tuple[str, Gtk.TextIter, Gtk.TextIter] | None:
+        cursor = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        start = cursor.copy()
+        while not start.starts_line():
+            prev = start.copy()
+            prev.backward_char()
+            if prev.get_char().isspace():
+                break
+            start = prev
+        token = self.buffer.get_text(start, cursor, False)
+        return (token, start, cursor) if token else None
+
+    def _update_suggestions(self) -> None:
+        current = self._current_token()
+        items: list[tuple[str, str, str]] = []
+        if current:
+            token, start, _ = current
+            if token.startswith("/") and start.starts_line() and start.get_line() == 0:
+                query = token[1:].lower()
+                items = [
+                    ("/" + c["name"], c.get("description", ""), "command")
+                    for c in self.commands
+                    if query in c.get("name", "").lower()
+                ][:MAX_SUGGESTIONS]
+            elif token.startswith("@"):
+                query = token[1:].lower()
+                files = self._project_files()
+                if files is not None:
+                    ranked = [f for f in files if query in f.lower()]
+                    ranked.sort(key=lambda f: (not os.path.basename(f).lower().startswith(query), len(f)))
+                    items = [("@" + f, "", "file") for f in ranked[:MAX_SUGGESTIONS]]
+        if not items:
+            self.popover.popdown()
+            return
+        while row := self.suggestions.get_row_at_index(0):
+            self.suggestions.remove(row)
+        for value, description, kind in items:
+            row = Gtk.ListBoxRow()
+            row.value = value
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=4, margin_bottom=4, margin_start=6, margin_end=6)
+            name = Gtk.Label(label=value, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+            name.add_css_class("monospace")
+            box.append(name)
+            if description:
+                desc = Gtk.Label(label=description, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=70)
+                desc.add_css_class("caption")
+                desc.add_css_class("dim-label")
+                box.append(desc)
+            row.set_child(box)
+            self.suggestions.append(row)
+        self.suggestions.select_row(self.suggestions.get_row_at_index(0))
+        self._suggest_kind = items[0][2]
+        self.popover.popup()
+
+    def _project_files(self) -> list[str] | None:
+        if self._files is None:
+            self._files = []
+
+            def scan():
+                files = project_files(self.cwd)
+                GLib.idle_add(self._files_ready, files)
+
+            threading.Thread(target=scan, daemon=True).start()
+            return None
+        return self._files
+
+    def _files_ready(self, files: list[str]) -> bool:
+        self._files = files
+        self._update_suggestions()
+        return GLib.SOURCE_REMOVE
+
+    def _move_selection(self, step: int) -> None:
+        row = self.suggestions.get_selected_row()
+        index = (row.get_index() if row else -1) + step
+        target = self.suggestions.get_row_at_index(max(0, index))
+        if target:
+            self.suggestions.select_row(target)
+            target.grab_focus()
+            self.text.grab_focus()
+
+    def _apply_suggestion(self, row) -> None:
+        current = self._current_token()
+        if not current:
+            return
+        _, start, end = current
+        self.buffer.delete(start, end)
+        self.buffer.insert_at_cursor(row.value + " ")
+        self.popover.popdown()
+        self.text.grab_focus()

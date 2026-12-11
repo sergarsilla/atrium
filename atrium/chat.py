@@ -13,6 +13,7 @@ from gi.repository import Adw, GLib, GObject, Gtk
 
 from .agent import ClaudeAgent
 from .composer import Composer
+from .project_start import ProjectStart
 from .sessions import find_transcript
 from .transcript import load_history
 from .trust import is_trusted, project_config
@@ -37,13 +38,6 @@ log = logging.getLogger(__name__)
 HISTORY_BATCH = 30
 STICK_THRESHOLD = 80
 PROMPT_NOISE = ("<command-", "<local-command", "<system-reminder", "<bash-", "<task-notification", "Caveat:")
-
-STARTERS = (
-    "Explain how this project is organised",
-    "Review my uncommitted changes",
-    "Find and fix a bug",
-    "Write tests for the code I changed",
-)
 
 # Interactive TUI screens that have no stream-json equivalent.
 TERMINAL_ONLY = {
@@ -115,20 +109,10 @@ class ChatView(Gtk.Box):
         adjustment.connect("notify::upper", self._on_content_grew)
         self.append(self.scroller)
 
-        self.empty = Adw.StatusPage(
-            icon_name="io.github.sergarsilla.Atrium",
-            title="What are we working on?",
-            description=f"Claude Code in {os.path.basename(cwd.rstrip('/')) or cwd}",
-            vexpand=True,
-        )
-        self.empty.add_css_class("compact")
-        chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=2, column_spacing=8, row_spacing=8, halign=Gtk.Align.CENTER, homogeneous=True)
-        for text in STARTERS:
-            chip = Gtk.Button(label=text)
-            chip.add_css_class("starter")
-            chip.connect("clicked", lambda _b, t=text: self.composer.insert_text(t))
-            chips.append(chip)
-        self.empty.set_child(chips)
+        previous = next((s for s in app.index_snapshot() if s.cwd == cwd and s.id != session_id), None)
+        self.empty = ProjectStart(cwd, previous)
+        self.empty.connect("insert", lambda _p, text: self.composer.insert_text(text))
+        self.empty.connect("open-session", lambda _p, sid: self.emit("request", "open-session", sid))
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         bottom.add_css_class("chat-bottom")
@@ -138,9 +122,15 @@ class ChatView(Gtk.Box):
         self.status = Gtk.Box(spacing=8, visible=False)
         self.status.add_css_class("status-line")
         self.status.append(spinner())
-        self.status_label = Gtk.Label(xalign=0, hexpand=True)
-        self.status_label.add_css_class("dim-label")
+        self.status_label = Gtk.Label(xalign=0)
         self.status.append(self.status_label)
+        self.status_time = Gtk.Label(xalign=0, hexpand=True)
+        self.status_time.add_css_class("meta")
+        self.status.append(self.status_time)
+        self.status.append(Gtk.ShortcutLabel(accelerator="Escape", valign=Gtk.Align.CENTER))
+        stop_hint = Gtk.Label(label="to stop")
+        stop_hint.add_css_class("dim-label")
+        self.status.append(stop_hint)
         bottom.append(self.status)
 
         self.prompt_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -425,11 +415,11 @@ class ChatView(Gtk.Box):
         elif subtype == "status":
             status = message.get("status")
             if status == "compacting":
-                self.status_label.set_label("Compacting conversation…")
+                self.status_label.set_label("Compacting the conversation")
         elif subtype == "compact_boundary":
             self.feed.append(Divider("Conversation compacted"))
         elif subtype == "api_retry" or subtype == "api_error":
-            self.status_label.set_label("API error — retrying…")
+            self.status_label.set_label("The API returned an error, retrying")
 
     def _on_stream(self, event: dict) -> None:
         etype = event.get("type")
@@ -534,7 +524,7 @@ class ChatView(Gtk.Box):
             self._append(Notice("The turn ended with an error.", "error", detail or None))
         elif seconds:
             reply = "\n\n".join(block.text.strip() for block in self._turn_texts if block.text.strip())
-            self._append(TurnFooter(f"Done in {seconds:.0f}s" if seconds >= 1 else "Done", reply))
+            self._append(TurnFooter(f"{seconds:.0f}s" if seconds >= 1 else "<1s", reply))
         self._turn_texts = []
         for card in self._tools.values():
             if not card.done:
@@ -578,7 +568,7 @@ class ChatView(Gtk.Box):
     def interrupt(self) -> None:
         if self.agent and self.busy:
             self.agent.interrupt()
-            self.status_label.set_label("Stopping…")
+            self.status_label.set_label("Stopping")
 
     def _set_mode(self, mode: str) -> None:
         self.permission_mode = mode
@@ -604,7 +594,8 @@ class ChatView(Gtk.Box):
             self._tick_source = 0
             return GLib.SOURCE_REMOVE
         elapsed = int(time.monotonic() - self._turn_started)
-        self.status_label.set_label(f"Working… {elapsed}s · Esc to stop")
+        self.status_label.set_label("Working")
+        self.status_time.set_label(f"{elapsed // 60}:{elapsed % 60:02d}" if elapsed >= 60 else f"{elapsed}s")
         return GLib.SOURCE_CONTINUE
 
     # ---- permissions ----------------------------------------------------

@@ -1,122 +1,150 @@
-.status-dot {
-  min-width: 7px;
-  min-height: 7px;
-  border-radius: 999px;
+/*
+ * Atrium visual system.
+ * Indigo shell (the roof in the icon), warm amber light for activity and the primary
+ * action (the lit opening), serif for reading replies, monospace for technical data.
+ * Requires GTK 4.16+ / libadwaita 1.6+ (CSS variables, oklch). Dark values live in dark.css.
+ */
+
+:root {
+  --atrium-roof: oklch(0.52 0.15 282);
+  --atrium-light: oklch(0.74 0.15 62);
+  --atrium-light-soft: oklch(0.74 0.15 62 / 0.16);
+
+  --accent-bg-color: oklch(0.74 0.15 62);
+  --accent-fg-color: oklch(0.22 0.05 55);
+  --accent-color: oklch(0.52 0.13 55);
+
+  --window-bg-color: oklch(0.985 0.003 282);
+  --view-bg-color: oklch(0.995 0.002 282);
+  --headerbar-bg-color: oklch(0.985 0.003 282);
+  --sidebar-bg-color: oklch(0.952 0.014 282);
+  --secondary-sidebar-bg-color: oklch(0.952 0.014 282);
+  --card-bg-color: oklch(1 0 0);
+
+  --reading-font: "IBM Plex Serif", "Source Serif 4", "Noto Serif", "DejaVu Serif", serif;
+}
+
+/* ---- type roles ---- */
+.meta { font-family: monospace; font-size: 0.82em; color: alpha(currentColor, 0.68); }
+.reading, .assistant-text label { font-family: var(--reading-font); }
+
+/* ---- state marks: the icon's rounded square, lit when Claude works ---- */
+.status-mark {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 2.5px;
   background: transparent;
 }
-.status-dot.open { background: alpha(currentColor, 0.35); }
-.status-dot.running { background: @success_color; }
-.status-dot.busy { background: @accent_color; }
-.status-dot.attention { background: @warning_color; }
-
-.navigation-sidebar > row.project-row {
-  margin-top: 6px;
-  padding-top: 2px;
-  padding-bottom: 2px;
+.status-mark.open { background: alpha(currentColor, 0.28); }
+.status-mark.running { background: var(--atrium-roof); }
+.status-mark.busy {
+  background: var(--atrium-light);
+  animation: breathe 1.6s ease-in-out infinite alternate;
 }
-.navigation-sidebar > row.session-row {
-  padding-top: 6px;
-  padding-bottom: 6px;
+.status-mark.attention {
+  background: var(--atrium-light);
+  box-shadow: 0 0 0 3px var(--atrium-light-soft);
 }
+@keyframes breathe { from { opacity: 1; } to { opacity: 0.35; } }
 
-/* ---- chat ---- */
-.feed { padding: 24px 20px 32px 20px; }
-.assistant-text label { line-height: 1.45; }
-.markdown .md-heading { margin-top: 6px; }
-.markdown .md-marker { min-width: 18px; opacity: 0.7; }
-.md-quote { border-left: 3px solid alpha(currentColor, 0.25); padding-left: 12px; opacity: 0.85; }
+/* ---- sidebar ---- */
+.navigation-sidebar > row.project-row { margin-top: 8px; padding-top: 2px; padding-bottom: 2px; }
+.navigation-sidebar > row.session-row { padding-top: 5px; padding-bottom: 5px; }
+
+.avatar { border-radius: 7px; color: white; font-weight: 700; font-size: 0.9em; }
+.avatar.avatar-small { border-radius: 5px; font-size: 0.72em; }
+.avatar.avatar-large { border-radius: 12px; font-size: 1.4em; }
+.avatar-0 { background: oklch(0.58 0.14 25); }
+.avatar-1 { background: oklch(0.58 0.13 60); }
+.avatar-2 { background: oklch(0.56 0.11 110); }
+.avatar-3 { background: oklch(0.56 0.12 150); }
+.avatar-4 { background: oklch(0.56 0.10 195); }
+.avatar-5 { background: oklch(0.56 0.13 240); }
+.avatar-6 { background: oklch(0.55 0.15 282); }
+.avatar-7 { background: oklch(0.56 0.15 320); }
+.avatar-8 { background: oklch(0.52 0.03 282); }
+
+/* ---- home ---- */
+.home-title { font-size: 1.6em; font-weight: 700; }
+.section-title { font-weight: 700; font-size: 0.95em; }
+
+/* ---- chat feed ---- */
+.feed { padding: 28px 24px 36px 24px; }
+.assistant-text label { font-size: 1.06em; line-height: 1.55; }
+.assistant-text .md-heading { font-family: inherit; }
+.markdown .md-heading { margin-top: 8px; }
+.markdown .md-marker { min-width: 18px; color: alpha(currentColor, 0.55); }
+.md-quote { background: alpha(currentColor, 0.045); border-radius: 10px; padding: 10px 14px; }
 
 .user-bubble {
-  background: alpha(currentColor, 0.07);
-  border-radius: 18px;
+  background: alpha(var(--atrium-roof), 0.14);
+  border-radius: 16px 16px 4px 16px;
   padding: 10px 16px;
-  margin-left: 64px;
+  margin-left: 72px;
 }
-.user-bubble label { line-height: 1.4; }
+.user-bubble label { line-height: 1.45; }
 .thumb { border-radius: 10px; }
 
 .code-block {
-  background: alpha(currentColor, 0.05);
+  background: alpha(currentColor, 0.045);
   border: 1px solid alpha(currentColor, 0.08);
-  border-radius: 12px;
+  border-radius: 10px;
 }
 .code-block textview, .code-block textview text { background: transparent; }
 .code-view { font-size: 0.92em; }
 
-.md-table-frame { border: 1px solid alpha(currentColor, 0.12); border-radius: 10px; }
+.md-table-frame { border: 1px solid alpha(currentColor, 0.12); border-radius: 8px; }
 .md-cell { padding: 7px 12px; border-bottom: 1px solid alpha(currentColor, 0.08); border-right: 1px solid alpha(currentColor, 0.06); }
 .md-head { background: alpha(currentColor, 0.05); }
 
-.thinking-expander title { font-size: 0.9em; opacity: 0.7; }
-.thinking-text { opacity: 0.75; font-size: 0.92em; margin-top: 6px; }
+.thinking-expander title { font-size: 0.92em; color: alpha(currentColor, 0.7); }
+.thinking-text { color: alpha(currentColor, 0.72); font-size: 0.94em; margin-top: 6px; }
 
-.tool-card { border-radius: 10px; }
-.tool-header { padding: 4px 8px; border-radius: 10px; min-height: 0; }
+.tool-header { padding: 3px 8px; border-radius: 8px; min-height: 0; }
 .tool-name { font-weight: 600; font-size: 0.92em; }
-.tool-summary { font-size: 0.88em; opacity: 0.7; }
+.tool-summary { font-size: 0.88em; color: alpha(currentColor, 0.68); }
 .tool-summary.monospace { font-family: monospace; }
 .tool-body { padding: 6px 8px 10px 32px; }
-.tool-card.failed .tool-name { color: @error_color; }
-image.success { color: @success_color; }
-image.error { color: @error_color; }
+.tool-card.failed .tool-name { color: var(--error-color); }
+image.success { color: var(--success-color); }
+image.error { color: var(--error-color); }
 
-.turn-footer { opacity: 0.8; }
-.notice { border-radius: 12px; padding: 10px 14px; background: alpha(@accent_bg_color, 0.10); }
-.notice.error { background: alpha(@error_bg_color, 0.14); }
-.notice.warning { background: alpha(@warning_bg_color, 0.16); }
+.turn-footer { margin-top: -6px; }
+.notice { border-radius: 10px; padding: 10px 14px; background: alpha(var(--atrium-roof), 0.10); }
+.notice.error { background: alpha(var(--error-bg-color), 0.14); }
+.notice.warning { background: var(--atrium-light-soft); }
 
+/* ---- bottom area ---- */
 .chat-bottom { padding: 0 16px 14px 16px; }
-.status-line { padding: 0 6px; }
-.todo-panel { background: alpha(currentColor, 0.04); border-radius: 12px; padding: 8px 12px; }
+.status-line { padding: 0 8px; }
+.todo-panel { background: alpha(currentColor, 0.04); border-radius: 10px; padding: 8px 12px; }
 
 .composer {
-  background: @card_bg_color;
+  background: var(--card-bg-color);
   border: 1px solid alpha(currentColor, 0.12);
-  border-radius: 20px;
+  border-radius: 18px;
   padding: 12px 12px 8px 14px;
-  box-shadow: 0 1px 3px alpha(black, 0.12);
+  box-shadow: 0 1px 2px alpha(black, 0.10);
+  transition: border-color 160ms ease-out, box-shadow 160ms ease-out;
+}
+.composer:focus-within {
+  border-color: alpha(var(--atrium-light), 0.7);
+  box-shadow: 0 0 0 3px var(--atrium-light-soft);
 }
 .composer-text, .composer-text text { background: transparent; font-size: 1.02em; }
 .composer dropdown > button { min-height: 28px; padding: 0 8px; font-size: 0.9em; }
 .send-button { min-width: 34px; min-height: 34px; }
 
 .prompt-card {
-  background: @card_bg_color;
-  border: 1px solid alpha(@accent_color, 0.45);
-  border-radius: 18px;
-  padding: 16px;
-}
-
-.prompt-target { padding: 8px 12px; border-radius: 10px; background: alpha(currentColor, 0.05); }
-vte-terminal { padding: 6px 10px; }
-
-/* ---- avatars & home ---- */
-.avatar { border-radius: 9px; color: white; font-weight: 800; font-size: 0.95em; }
-.avatar.avatar-small { border-radius: 6px; font-size: 0.75em; }
-.avatar-0 { background: linear-gradient(135deg, #62a0ea, #1c71d8); }
-.avatar-1 { background: linear-gradient(135deg, #33d17a, #26a269); }
-.avatar-2 { background: linear-gradient(135deg, #f6d32d, #e5a50a); color: #3d3846; }
-.avatar-3 { background: linear-gradient(135deg, #ffa348, #e66100); }
-.avatar-4 { background: linear-gradient(135deg, #f66151, #c01c28); }
-.avatar-5 { background: linear-gradient(135deg, #dc8add, #9141ac); }
-.avatar-6 { background: linear-gradient(135deg, #5bc8af, #2190a4); }
-.avatar-7 { background: linear-gradient(135deg, #8b86f0, #4f48bb); }
-.avatar-8 { background: linear-gradient(135deg, #ff7eb6, #d6197a); }
-
-.project-card {
-  padding: 16px;
+  background: var(--card-bg-color);
+  border: 1px solid alpha(var(--atrium-light), 0.55);
   border-radius: 16px;
-  background: @card_bg_color;
-  box-shadow: 0 0 0 1px alpha(currentColor, 0.08), 0 1px 3px alpha(black, 0.10);
+  padding: 16px;
+  box-shadow: 0 0 0 4px var(--atrium-light-soft);
 }
-flowboxchild:hover .project-card { background: mix(@card_bg_color, currentColor, 0.04); }
-flowboxchild { border-radius: 16px; padding: 0; }
+.prompt-target { padding: 8px 12px; border-radius: 8px; background: alpha(currentColor, 0.05); }
 
-button.starter {
-  border-radius: 14px;
-  padding: 10px 16px;
-  background: alpha(currentColor, 0.05);
-  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.08);
-  font-weight: normal;
-}
-button.starter:hover { background: alpha(currentColor, 0.09); }
+/* ---- chat start ---- */
+.context-action { border-radius: 10px; padding: 8px 14px; font-weight: normal; }
+
+vte-terminal { padding: 6px 10px; }

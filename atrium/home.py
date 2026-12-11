@@ -1,4 +1,4 @@
-"""Start page shown when no tab is open: continue recent work or start in a project."""
+"""Start page shown when no tab is open: recent sessions and projects, nothing else."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from gi.repository import Adw, GObject, Gtk, Pango
 from . import APP_ID
 
 AVATAR_COLORS = 9
-RECENT_SESSIONS = 4
-PROJECT_CARDS = 6
+RECENT_SESSIONS = 6
+PROJECTS = 8
 
 
 def avatar(name: str, size: int = 28) -> Gtk.Label:
@@ -24,7 +24,30 @@ def avatar(name: str, size: int = 28) -> Gtk.Label:
     label.add_css_class(f"avatar-{color}")
     if size <= 22:
         label.add_css_class("avatar-small")
+    elif size >= 48:
+        label.add_css_class("avatar-large")
     return label
+
+
+def _row(lead: Gtk.Widget, title: str, meta: list[str], trail_icon: str) -> Gtk.ListBoxRow:
+    row = Gtk.ListBoxRow(activatable=True)
+    box = Gtk.Box(spacing=12, margin_top=9, margin_bottom=9, margin_start=12, margin_end=12)
+    box.append(lead)
+    text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
+    heading = Gtk.Label(label=title, xalign=0, ellipsize=Pango.EllipsizeMode.END)
+    text.append(heading)
+    details = Gtk.Box(spacing=14)
+    for part in meta:
+        label = Gtk.Label(label=part, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        label.add_css_class("meta")
+        details.append(label)
+    text.append(details)
+    box.append(text)
+    icon = Gtk.Image(icon_name=trail_icon)
+    icon.add_css_class("dim-label")
+    box.append(icon)
+    row.set_child(box)
+    return row
 
 
 class HomePage(Gtk.ScrolledWindow):
@@ -39,106 +62,80 @@ class HomePage(Gtk.ScrolledWindow):
         self._display_path = display_path
         self._signature = None
 
-        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28, margin_top=48, margin_bottom=48, margin_start=24, margin_end=24)
-        self.set_child(Adw.Clamp(maximum_size=680, child=column))
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=32, margin_top=40, margin_bottom=40, margin_start=24, margin_end=24)
+        self.set_child(Adw.Clamp(maximum_size=720, child=column))
 
-        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER)
-        hero.append(Gtk.Image(icon_name=APP_ID, pixel_size=112))
-        title = Gtk.Label(label="Atrium")
-        title.add_css_class("title-1")
-        hero.append(title)
-        subtitle = Gtk.Label(label="Every Claude Code session, in one place.")
-        subtitle.add_css_class("dim-label")
-        hero.append(subtitle)
-        start = Gtk.Button(label="New Session…", halign=Gtk.Align.CENTER, margin_top=8)
-        start.add_css_class("pill")
+        top = Gtk.Box(spacing=14)
+        top.append(Gtk.Image(icon_name=APP_ID, pixel_size=48))
+        title = Gtk.Label(label="Atrium", xalign=0, hexpand=True, valign=Gtk.Align.CENTER)
+        title.add_css_class("home-title")
+        top.append(title)
+        start = Gtk.Button(label="New Session", valign=Gtk.Align.CENTER, tooltip_text="Start Claude Code in a folder (Ctrl+Shift+O)")
         start.add_css_class("suggested-action")
         start.set_action_name("win.new-in-folder")
-        hero.append(start)
-        column.append(hero)
+        top.append(start)
+        column.append(top)
 
-        self.recent_title = self._heading("Continue")
-        self.recent = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.recent.add_css_class("boxed-list")
-        self.recent.connect("row-activated", lambda _l, row: self.emit("open-session", row.session_id))
-        column.append(self._section(self.recent_title, self.recent))
+        self.recent = self._list(lambda row: self.emit("open-session", row.session_id))
+        self.recent_section = self._section("Continue", self.recent)
+        column.append(self.recent_section)
 
-        self.projects_title = self._heading("Start in a project")
-        self.projects = Gtk.FlowBox(
-            selection_mode=Gtk.SelectionMode.NONE,
-            max_children_per_line=3,
-            min_children_per_line=1,
-            column_spacing=12,
-            row_spacing=12,
-            homogeneous=True,
-        )
-        self.projects.connect("child-activated", lambda _f, child: self.emit("new-in-folder", child.cwd))
-        column.append(self._section(self.projects_title, self.projects))
+        self.projects = self._list(lambda row: self.emit("new-in-folder", row.cwd))
+        self.projects_section = self._section("Start in a project", self.projects)
+        column.append(self.projects_section)
 
     @staticmethod
-    def _heading(text: str) -> Gtk.Label:
-        label = Gtk.Label(label=text, xalign=0)
-        label.add_css_class("heading")
-        return label
+    def _list(on_activate) -> Gtk.ListBox:
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        listbox.connect("row-activated", lambda _l, row: on_activate(row))
+        return listbox
 
     @staticmethod
-    def _section(title: Gtk.Widget, body: Gtk.Widget) -> Gtk.Box:
+    def _section(title: str, body: Gtk.Widget) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.append(title)
+        label = Gtk.Label(label=title, xalign=0)
+        label.add_css_class("section-title")
+        box.append(label)
         box.append(body)
         return box
 
+    @staticmethod
+    def _clear(listbox: Gtk.ListBox) -> None:
+        while row := listbox.get_row_at_index(0):
+            listbox.remove(row)
+
     def set_sessions(self, sessions) -> None:
-        signature = tuple((s.id, s.title, int(s.mtime // 60)) for s in sessions[:40])
+        signature = tuple((s.id, s.title, int(s.mtime // 60)) for s in sessions[:60])
         if signature == self._signature:
             return
         self._signature = signature
 
-        while row := self.recent.get_row_at_index(0):
-            self.recent.remove(row)
+        self._clear(self.recent)
         for session in sessions[:RECENT_SESSIONS]:
-            row = Gtk.ListBoxRow(activatable=True)
-            row.session_id = session.id
             name = os.path.basename(session.cwd.rstrip(os.sep)) or session.cwd
-            box = Gtk.Box(spacing=12, margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
-            box.append(avatar(name, 32))
-            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
-            title = Gtk.Label(label=session.title, xalign=0, ellipsize=Pango.EllipsizeMode.END)
-            meta = Gtk.Label(label=f"{name} · {self._relative_time(session.mtime)}", xalign=0, ellipsize=Pango.EllipsizeMode.END)
-            meta.add_css_class("dim-label")
-            meta.add_css_class("caption")
-            text.append(title)
-            text.append(meta)
-            box.append(text)
-            box.append(Gtk.Image(icon_name="go-next-symbolic"))
-            row.set_child(box)
+            row = _row(avatar(name, 30), session.title, [name, self._relative_time(session.mtime)], "go-next-symbolic")
+            row.session_id = session.id
             row.update_property([Gtk.AccessibleProperty.LABEL], [f"Continue {session.title} in {name}"])
             self.recent.append(row)
-        self.recent_title.set_visible(bool(sessions))
-        self.recent.set_visible(bool(sessions))
+        self.recent_section.set_visible(bool(sessions))
 
-        while child := self.projects.get_child_at_index(0):
-            self.projects.remove(child)
+        self._clear(self.projects)
         groups: OrderedDict[str, list] = OrderedDict()
         for session in sessions:
             groups.setdefault(session.cwd, []).append(session)
-        for cwd, items in list(groups.items())[:PROJECT_CARDS]:
+        shown = 0
+        for cwd, items in groups.items():
+            if shown >= PROJECTS:
+                break
             if not os.path.isdir(cwd):
                 continue
             name = os.path.basename(cwd.rstrip(os.sep)) or cwd
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            card.add_css_class("project-card")
-            card.append(avatar(name, 36))
-            title = Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END)
-            title.add_css_class("heading")
-            card.append(title)
-            path = Gtk.Label(label=self._display_path(cwd), xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
-            path.add_css_class("dim-label")
-            path.add_css_class("caption")
-            card.append(path)
-            child = Gtk.FlowBoxChild(child=card)
-            child.cwd = cwd
-            child.set_tooltip_text(f"New session in {self._display_path(cwd)}")
-            child.update_property([Gtk.AccessibleProperty.LABEL], [f"New session in {name}"])
-            self.projects.append(child)
-        self.projects_title.set_visible(bool(groups))
+            count = "1 session" if len(items) == 1 else f"{len(items)} sessions"
+            row = _row(avatar(name, 30), name, [self._display_path(cwd), count], "list-add-symbolic")
+            row.cwd = cwd
+            row.set_tooltip_text(f"New session in {self._display_path(cwd)}")
+            row.update_property([Gtk.AccessibleProperty.LABEL], [f"New session in {name}"])
+            self.projects.append(row)
+            shown += 1
+        self.projects_section.set_visible(shown > 0)

@@ -79,6 +79,11 @@ class Application(Adw.Application):
         self._zoom = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self._zoom, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         self.apply_zoom()
+        self._dark = Gtk.CssProvider()
+        self._dark.load_from_string(resources.files(__package__).joinpath("dark.css").read_text())
+        manager = Adw.StyleManager.get_default()
+        manager.connect("notify::dark", lambda *_: self._apply_scheme())
+        self._apply_scheme()
         provider = Gtk.CssProvider()
         provider.load_from_string(resources.files(__package__).joinpath("style.css").read_text())
         Gtk.StyleContext.add_provider_for_display(
@@ -87,6 +92,10 @@ class Application(Adw.Application):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
+    def index_snapshot(self) -> list:
+        """Sessions as last shown in the sidebar (no disk access)."""
+        return list(self.window.sidebar.sessions) if self.window else []
+
     def monospace_font(self) -> str:
         schema = Gio.SettingsSchemaSource.get_default()
         if schema and schema.lookup("org.gnome.desktop.interface", True):
@@ -94,6 +103,12 @@ class Application(Adw.Application):
             if font:
                 return font
         return "Monospace 11"
+
+    def _apply_scheme(self) -> None:
+        display = Gdk.Display.get_default()
+        Gtk.StyleContext.remove_provider_for_display(display, self._dark)
+        if Adw.StyleManager.get_default().get_dark():
+            Gtk.StyleContext.add_provider_for_display(display, self._dark, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
     def apply_zoom(self) -> None:
         scale = float(self.settings["font_scale"])

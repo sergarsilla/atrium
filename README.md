@@ -30,7 +30,7 @@ Around the sessions:
 
 ## Install
 
-Requirements: Python 3.11+, PyGObject, GTK 4, libadwaita 1.5+, VTE for GTK 4, GtkSourceView 5,
+Requirements: Python 3.11+, PyGObject, GTK 4.16+, libadwaita 1.6+, VTE for GTK 4, GtkSourceView 5,
 markdown-it-py, and Claude Code itself.
 
 ```sh

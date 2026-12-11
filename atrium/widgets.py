@@ -123,7 +123,7 @@ class ThinkingBlock(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("thinking")
         self.text = text
-        self.expander = Gtk.Expander(label="Thinking…")
+        self.expander = Gtk.Expander(label="Thinking")
         self.expander.add_css_class("thinking-expander")
         self.label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
         self.label.add_css_class("thinking-text")
@@ -202,7 +202,9 @@ class TurnFooter(Gtk.Box):
 
             copy.connect("clicked", do_copy)
             self.append(copy)
-        self.append(caption(text, "dim-label", wrap=False))
+        stamp = Gtk.Label(label=text, xalign=0)
+        stamp.add_css_class("meta")
+        self.append(stamp)
 
 
 # ---- tools --------------------------------------------------------------
@@ -236,7 +238,7 @@ def describe_tool(name: str, data: dict, cwd: str) -> tuple[str, str]:
         return "starred-symbolic", data.get("skill") or data.get("command", "")
     if name.startswith("mcp__"):
         parts = name.split("__")
-        return "network-server-symbolic", " · ".join(parts[1:])
+        return "network-server-symbolic", f"{parts[-1]} on {parts[1]}" if len(parts) > 2 else parts[-1]
     first = next((str(v) for v in data.values() if isinstance(v, (str, int, float))), "")
     return "applications-system-symbolic", first
 
@@ -346,7 +348,7 @@ class ToolCard(Gtk.Box):
         self.status.set_visible_child_name("error" if is_error else "ok")
         text = result_text(content).strip()
         if len(text) > MAX_RESULT_CHARS:
-            text = text[:MAX_RESULT_CHARS] + f"\n… ({len(text) - MAX_RESULT_CHARS:,} more characters not shown)"
+            text = text[:MAX_RESULT_CHARS] + f"\n[{len(text) - MAX_RESULT_CHARS:,} more characters not shown]"
         child = self.output_slot.get_first_child()
         if child:
             self.output_slot.remove(child)
@@ -363,7 +365,8 @@ class ToolCard(Gtk.Box):
 
     def subagent_progress(self, description: str) -> None:
         self.subagent_steps += 1
-        self.summary.set_label(f"{self.data.get('description', '')} · {self.subagent_steps} steps · {description}")
+        steps = "1 step" if self.subagent_steps == 1 else f"{self.subagent_steps} steps"
+        self.summary.set_label(f"{self.data.get('description', '')}, {steps}, now {description}")
 
     def toggle(self) -> None:
         open_ = not self.revealer.get_reveal_child()
@@ -548,7 +551,7 @@ class QuestionPrompt(Gtk.Box):
                 box.append(check)
             for check in checks:
                 check.connect("toggled", lambda *_: self._validate())
-            other = Gtk.Entry(placeholder_text="Other…")
+            other = Gtk.Entry(placeholder_text="Another answer")
             other.connect("changed", lambda *_: self._validate())
             other.connect("activate", lambda *_: self._submit() if self.submit.get_sensitive() else None)
             box.append(other)

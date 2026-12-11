@@ -16,12 +16,13 @@ DEFAULT_EXPANDED = 4
 
 
 def relative_time(timestamp: float) -> str:
+    """Compact age for dense lists: 'now', '12m', '3h', '2d', '5w'."""
     delta = max(0, time.time() - timestamp)
     if delta < 60:
-        return "just now"
-    for size, unit in ((86400 * 7, "w"), (86400, "d"), (3600, "h"), (60, "min")):
+        return "now"
+    for size, unit in ((86400 * 7, "w"), (86400, "d"), (3600, "h"), (60, "m")):
         if delta >= size:
-            return f"{int(delta // size)} {unit} ago"
+            return f"{int(delta // size)}{unit}"
     return ""
 
 
@@ -50,8 +51,7 @@ class ProjectRow(Gtk.ListBoxRow):
         )
         name.add_css_class("heading")
         badge = Gtk.Label(label=str(count))
-        badge.add_css_class("dim-label")
-        badge.add_css_class("caption")
+        badge.add_css_class("meta")
         new = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=f"New session in {display_path(cwd)}")
         new.update_property([Gtk.AccessibleProperty.LABEL], [f"New session in {display_path(cwd)}"])
         new.add_css_class("flat")
@@ -71,14 +71,13 @@ class SessionRow(Gtk.ListBoxRow):
         self.add_css_class("session-row")
         box = Gtk.Box(spacing=8, margin_start=22)
         self.dot = Gtk.Box(valign=Gtk.Align.CENTER)
-        self.dot.add_css_class("status-dot")
+        self.dot.add_css_class("status-mark")
         self.status = ""
         self.set_status(status)
         title = Gtk.Label(label=session.title, xalign=0, ellipsize=Pango.EllipsizeMode.END, hexpand=True)
         self.when = Gtk.Label(label=relative_time(session.mtime), xalign=1)
         when = self.when
-        when.add_css_class("dim-label")
-        when.add_css_class("caption")
+        when.add_css_class("meta")
         for child in (self.dot, title, when):
             box.append(child)
         self.set_child(box)

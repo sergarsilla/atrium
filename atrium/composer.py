@@ -97,7 +97,7 @@ class Composer(Gtk.Box):
             max_content_height=MAX_INPUT_HEIGHT,
         )
         overlay.set_child(scroller)
-        self.placeholder = Gtk.Label(label="Reply to Claude…", xalign=0, valign=Gtk.Align.START, margin_top=4, margin_start=4, can_target=False)
+        self.placeholder = Gtk.Label(label="Message Claude", xalign=0, valign=Gtk.Align.START, margin_top=4, margin_start=4, can_target=False)
         self.placeholder.add_css_class("dim-label")
         overlay.add_overlay(self.placeholder)
         self.append(overlay)

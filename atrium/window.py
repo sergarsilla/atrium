@@ -53,7 +53,8 @@ class Window(Adw.ApplicationWindow):
 
         side_header = Adw.HeaderBar()
         side_header.set_title_widget(Adw.WindowTitle(title="Atrium"))
-        new_button = Gtk.Button(icon_name="tab-new-symbolic", tooltip_text="New Session… (Ctrl+Shift+O)")
+        new_button = Gtk.Button(icon_name="tab-new-symbolic", tooltip_text="New Session (Ctrl+Shift+O)")
+        new_button.update_property([Gtk.AccessibleProperty.LABEL], ["New session"])
         new_button.set_action_name("win.new-in-folder")
         side_header.pack_start(new_button)
         menu = Gio.Menu()
@@ -178,8 +179,7 @@ class Window(Adw.ApplicationWindow):
             self.choose_folder()
             return
         self.state["last_folder"] = cwd
-        name = os.path.basename(cwd.rstrip(os.sep)) or cwd
-        self._make_page(str(uuid.uuid4()), cwd, f"New session · {name}", "new")
+        self._make_page(str(uuid.uuid4()), cwd, "New session", "new")
 
     def choose_folder(self) -> None:
         dialog = Gtk.FileDialog(title="Start Claude Code in…", modal=True)
@@ -233,6 +233,8 @@ class Window(Adw.ApplicationWindow):
     def _on_page_request(self, page: SessionTab, what: str, arg: str) -> None:
         if what == "new-session":
             self.new_session(page.cwd)
+        elif what == "open-session":
+            self.open_session(arg)
         elif what == "terminal":
             self.switch_view(page, arg)
 

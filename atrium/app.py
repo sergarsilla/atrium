@@ -1,0 +1,108 @@
+"""Application entry: settings, shared services, actions and shortcuts."""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from importlib import resources
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+from . import APP_ID, VERSION, config
+from .environment import Environment
+from .preferences import PreferencesDialog, ShortcutsDialog
+from .sessions import SessionIndex, projects_dir
+from .window import Window
+
+ACCELS = {
+    "win.new-session": ["<Control><Shift>t"],
+    "win.new-in-folder": ["<Control><Shift>o"],
+    "win.close-tab": ["<Control><Shift>w"],
+    "win.copy": ["<Control><Shift>c"],
+    "win.paste": ["<Control><Shift>v"],
+    "win.search": ["<Control><Shift>f"],
+    "win.toggle-sidebar": ["F9"],
+    "win.zoom-in": ["<Control>plus", "<Control>equal", "<Control>KP_Add"],
+    "win.zoom-out": ["<Control>minus", "<Control>KP_Subtract"],
+    "win.zoom-reset": ["<Control>0", "<Control>KP_0"],
+    "app.preferences": ["<Control>comma"],
+    "app.shortcuts": ["<Control>question"],
+    "app.quit": ["<Control><Shift>q"],
+}
+
+
+class Application(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.settings = config.settings()
+        self.state = config.state()
+        self.environment: Environment | None = None
+        self.index: SessionIndex | None = None
+        self.projects_root = None
+        self.window: Window | None = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        GLib.set_application_name("Atrium")
+        self.environment = Environment(self.settings["claude_path"])
+        self.projects_root = projects_dir()
+        self.index = SessionIndex(self.projects_root)
+        self._load_css()
+
+        for name, callback, param in (
+            ("quit", lambda *_: self.window.close() if self.window else self.quit(), None),
+            ("preferences", lambda *_: PreferencesDialog(self).present(self.window), None),
+            ("shortcuts", lambda *_: ShortcutsDialog().present(self.window), None),
+            ("about", lambda *_: self._about(), None),
+            ("focus-session", lambda _a, v: self.window and self.window.focus_session(v.get_string()), GLib.VariantType.new("s")),
+        ):
+            action = Gio.SimpleAction.new(name, param)
+            action.connect("activate", callback)
+            self.add_action(action)
+        for action, accels in ACCELS.items():
+            self.set_accels_for_action(action, accels)
+
+    def do_activate(self):
+        if not self.window:
+            self.window = Window(self)
+        self.window.present()
+
+    def _load_css(self) -> None:
+        provider = Gtk.CssProvider()
+        provider.load_from_string(resources.files(__package__).joinpath("style.css").read_text())
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+    def monospace_font(self) -> str:
+        schema = Gio.SettingsSchemaSource.get_default()
+        if schema and schema.lookup("org.gnome.desktop.interface", True):
+            font = Gio.Settings.new("org.gnome.desktop.interface").get_string("monospace-font-name")
+            if font:
+                return font
+        return "Monospace 11"
+
+    def apply_settings(self) -> None:
+        self.settings.save()
+        self.environment.set_override(self.settings["claude_path"])
+        if self.window:
+            self.window.apply_appearance()
+
+    def _about(self) -> None:
+        about = Adw.AboutDialog(
+            application_name="Atrium",
+            application_icon=APP_ID,
+            version=VERSION,
+            comments="A native desktop workspace for Claude Code.\nEvery tab runs the real claude CLI.",
+            license_type=Gtk.License.MIT_X11,
+        )
+        about.present(self.window)
+
+
+def main() -> int:
+    if os.environ.get("ATRIUM_DEBUG"):
+        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(name)s %(message)s")
+    return Application().run(sys.argv)

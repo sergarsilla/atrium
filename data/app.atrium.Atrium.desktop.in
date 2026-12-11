@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Atrium
+GenericName=Claude Code Workspace
+Comment=Organise and run Claude Code sessions in a native window
+Exec=@BIN@
+Icon=app.atrium.Atrium
+Terminal=false
+Categories=Development;Utility;
+Keywords=claude;ai;agent;terminal;code;
+StartupNotify=true
+StartupWMClass=app.atrium.Atrium
+DBusActivatable=false

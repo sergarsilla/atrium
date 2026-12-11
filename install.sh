@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Install Atrium for the current user (or system-wide with PREFIX=/usr/local and sudo).
+set -euo pipefail
+
+PREFIX="${PREFIX:-$HOME/.local}"
+SRC="$(cd "$(dirname "$0")" && pwd)"
+APP_DIR="$PREFIX/share/atrium"
+BIN="$PREFIX/bin/atrium"
+
+if [[ "${1:-}" == "--uninstall" ]]; then
+  rm -rf "$APP_DIR" "$BIN" \
+    "$PREFIX/share/applications/app.atrium.Atrium.desktop" \
+    "$PREFIX/share/icons/hicolor/scalable/apps/app.atrium.Atrium.svg"
+  echo "Atrium removed from $PREFIX"
+  exit 0
+fi
+
+if ! python3 - <<'PY' 2>/dev/null
+import gi
+gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("Vte", "3.91")
+from gi.repository import Adw, Gtk, Vte
+assert Adw.MINOR_VERSION >= 5, "libadwaita >= 1.5 required"
+PY
+then
+  cat >&2 <<'MSG'
+Missing dependencies: Python GObject, GTK 4, libadwaita >= 1.5 and VTE for GTK 4.
+  Arch:          sudo pacman -S --needed python-gobject gtk4 libadwaita vte4
+  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91
+  Fedora:        sudo dnf install python3-gobject gtk4 libadwaita vte291-gtk4
+  openSUSE:      sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Vte-3_91
+MSG
+  exit 1
+fi
+
+mkdir -p "$APP_DIR" "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps"
+rm -rf "$APP_DIR/atrium"
+cp -r "$SRC/atrium" "$APP_DIR/"
+find "$APP_DIR" -name '__pycache__' -prune -exec rm -rf {} +
+
+cat > "$BIN" <<LAUNCHER
+#!/bin/sh
+PYTHONPATH="$APP_DIR\${PYTHONPATH:+:\$PYTHONPATH}" exec python3 -m atrium "\$@"
+LAUNCHER
+chmod +x "$BIN"
+
+sed "s|@BIN@|$BIN|" "$SRC/data/app.atrium.Atrium.desktop.in" > "$PREFIX/share/applications/app.atrium.Atrium.desktop"
+cp "$SRC/data/app.atrium.Atrium.svg" "$PREFIX/share/icons/hicolor/scalable/apps/"
+update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
+gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
+
+echo "Atrium installed: launch it from your app menu or run $BIN"

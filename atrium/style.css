@@ -1,0 +1,20 @@
+.status-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 999px;
+  background: transparent;
+}
+.status-dot.open { background: alpha(currentColor, 0.35); }
+.status-dot.running { background: @success_color; }
+.status-dot.busy { background: @accent_color; }
+.status-dot.attention { background: @warning_color; }
+
+.navigation-sidebar > row.project-row {
+  margin-top: 6px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.navigation-sidebar > row.session-row {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}

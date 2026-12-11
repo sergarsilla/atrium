@@ -1,0 +1,463 @@
+"""Main window: session sidebar + tabbed Claude Code terminals."""
+
+from __future__ import annotations
+
+import os
+import threading
+import uuid
+
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
+
+from .page import SessionPage
+from .sessions import find_transcript
+from .sidebar import Sidebar, display_path
+
+REFRESH_SECONDS = 3
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Atrium")
+        self.app = app
+        self.state = app.state
+        self.pages: dict[str, Adw.TabPage] = {}
+        self._scanning = False
+        self._closing = False
+
+        self.set_default_size(self.state["width"], self.state["height"])
+        if self.state["maximized"]:
+            self.maximize()
+
+        self._build()
+        self._install_actions()
+        self.connect("close-request", self._on_close_request)
+        self.connect("notify::is-active", self._on_active_changed)
+        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self.apply_appearance())
+
+        self.refresh()
+        GLib.timeout_add_seconds(REFRESH_SECONDS, self._tick)
+        if app.settings["restore_tabs"]:
+            self._restore_tabs()
+
+    # ---- layout ---------------------------------------------------------
+
+    def _build(self) -> None:
+        self.sidebar = Sidebar(self.state["expanded"])
+        self.sidebar.connect("open-session", lambda _s, sid: self.open_session(sid))
+        self.sidebar.connect("new-in-folder", lambda _s, cwd: self.new_session(cwd))
+        self.sidebar.connect("session-menu", self._on_session_menu)
+
+        side_header = Adw.HeaderBar()
+        side_header.set_title_widget(Adw.WindowTitle(title="Atrium"))
+        new_button = Gtk.Button(icon_name="tab-new-symbolic", tooltip_text="New Session… (Ctrl+Shift+O)")
+        new_button.set_action_name("win.new-in-folder")
+        side_header.pack_start(new_button)
+        menu = Gio.Menu()
+        menu.append("Preferences", "app.preferences")
+        menu.append("Keyboard Shortcuts", "app.shortcuts")
+        menu.append("About Atrium", "app.about")
+        side_header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Main Menu"))
+
+        side_view = Adw.ToolbarView(content=self.sidebar)
+        side_view.add_top_bar(side_header)
+
+        self.tab_view = Adw.TabView()
+        self.tab_view.connect("notify::selected-page", self._on_selected_page)
+        self.tab_view.connect("close-page", self._on_close_page)
+        self.tab_view.connect("page-detached", self._on_page_detached)
+        self.tab_bar = Adw.TabBar(view=self.tab_view, autohide=True)
+
+        self.content_title = Adw.WindowTitle(title="Atrium")
+        content_header = Adw.HeaderBar()
+        content_header.set_title_widget(self.content_title)
+        toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", tooltip_text="Toggle Sidebar (F9)")
+        content_header.pack_start(toggle)
+        folder_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open Project Folder")
+        folder_button.set_action_name("win.open-project-folder")
+        content_header.pack_end(folder_button)
+
+        empty = Adw.StatusPage(
+            icon_name="utilities-terminal-symbolic",
+            title="No Session Open",
+            description="Pick a session on the left, or start a new one in any folder.",
+        )
+        start = Gtk.Button(label="New Session…", halign=Gtk.Align.CENTER)
+        start.add_css_class("pill")
+        start.add_css_class("suggested-action")
+        start.set_action_name("win.new-in-folder")
+        empty.set_child(start)
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack.add_named(empty, "empty")
+        self.stack.add_named(self.tab_view, "tabs")
+
+        content_view = Adw.ToolbarView(content=self.stack)
+        content_view.add_top_bar(content_header)
+        content_view.add_top_bar(self.tab_bar)
+        content_view.set_top_bar_style(Adw.ToolbarStyle.RAISED)
+
+        self.split = Adw.OverlaySplitView(sidebar=side_view, content=content_view, show_sidebar=self.state["sidebar"])
+        self.split.set_min_sidebar_width(260)
+        self.split.set_max_sidebar_width(380)
+        self.split.bind_property("show-sidebar", toggle, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+        breakpoint = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
+        breakpoint.add_setter(self.split, "collapsed", True)
+        self.add_breakpoint(breakpoint)
+
+        self.set_content(self.split)
+        self._update_empty()
+
+    def _install_actions(self) -> None:
+        simple = {
+            "new-session": lambda *_: self.new_session(self._current_cwd()),
+            "new-in-folder": lambda *_: self.choose_folder(),
+            "close-tab": lambda *_: self._close_current(),
+            "copy": lambda *_: self._with_page(lambda p: p.copy()),
+            "paste": lambda *_: self._with_page(lambda p: p.paste()),
+            "search": lambda *_: self._focus_search(),
+            "toggle-sidebar": lambda *_: self.split.set_show_sidebar(not self.split.get_show_sidebar()),
+            "zoom-in": lambda *_: self._zoom(0.1),
+            "zoom-out": lambda *_: self._zoom(-0.1),
+            "zoom-reset": lambda *_: self._zoom(None),
+            "open-project-folder": lambda *_: self._open_folder(self._current_cwd()),
+        }
+        for name, callback in simple.items():
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", callback)
+            self.add_action(action)
+        targeted = {
+            "resume-session": lambda sid: self.open_session(sid),
+            "fork-session": lambda sid: self.fork_session(sid),
+            "new-like-session": lambda sid: self.new_session(self._session_cwd(sid)),
+            "reveal-session": lambda sid: self._open_folder(self._session_cwd(sid)),
+            "copy-session-id": lambda sid: self.get_clipboard().set(sid),
+            "copy-resume-command": lambda sid: self._copy_resume(sid),
+        }
+        for name, callback in targeted.items():
+            action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            action.connect("activate", lambda _a, value, cb=callback: cb(value.get_string()))
+            self.add_action(action)
+
+    # ---- sessions -------------------------------------------------------
+
+    def _make_page(self, session_id: str, cwd: str, title: str, mode: str, source_id: str | None = None, select=True):
+        page_widget = SessionPage(self.app, session_id, cwd, title, mode, source_id)
+        page_widget.connect("changed", self._on_page_changed)
+        page_widget.connect("finished-turn", self._on_finished_turn)
+        tab = self.tab_view.append(page_widget)
+        tab.set_title(title)
+        tab.set_tooltip(f"{title}\n{display_path(cwd)}")
+        tab.set_indicator_activatable(False)
+        self.pages[session_id] = tab
+        self._update_empty()
+        if select:
+            self.tab_view.set_selected_page(tab)
+            page_widget.start()
+        self._save_tabs()
+        return tab
+
+    def open_session(self, session_id: str) -> None:
+        if session_id in self.pages:
+            self.tab_view.set_selected_page(self.pages[session_id])
+            return
+        session = self.sidebar.session(session_id)
+        if not session:
+            return
+        self._make_page(session.id, session.cwd, session.title, "resume")
+
+    def fork_session(self, session_id: str) -> None:
+        session = self.sidebar.session(session_id)
+        if session:
+            self._make_page(str(uuid.uuid4()), session.cwd, f"Fork of {session.title}", "fork", session.id)
+
+    def new_session(self, cwd: str | None) -> None:
+        if not cwd:
+            self.choose_folder()
+            return
+        self.state["last_folder"] = cwd
+        name = os.path.basename(cwd.rstrip(os.sep)) or cwd
+        self._make_page(str(uuid.uuid4()), cwd, f"New session · {name}", "new")
+
+    def choose_folder(self) -> None:
+        dialog = Gtk.FileDialog(title="Start Claude Code in…", modal=True)
+        start = self._current_cwd() or self.state["last_folder"] or os.path.expanduser("~")
+        if os.path.isdir(start):
+            dialog.set_initial_folder(Gio.File.new_for_path(start))
+
+        def done(dlg, result):
+            try:
+                folder = dlg.select_folder_finish(result)
+            except GLib.Error:
+                return
+            if folder and folder.get_path():
+                self.new_session(folder.get_path())
+
+        dialog.select_folder(self, None, done)
+
+    def _restore_tabs(self) -> None:
+        saved = self.state["tabs"]
+        active = self.state["active"]
+        root = self.app.projects_root
+        for entry in saved:
+            sid, cwd, title = entry.get("id"), entry.get("cwd"), entry.get("title", "Session")
+            if not sid or not cwd or sid in self.pages:
+                continue
+            mode = "resume" if find_transcript(sid, root) else "new"
+            self._make_page(sid, cwd, title, mode, select=False)
+        target = self.pages.get(active) or (self.tab_view.get_nth_page(0) if self.tab_view.get_n_pages() else None)
+        if target:
+            self.tab_view.set_selected_page(target)
+            target.get_child().start()
+
+    # ---- page state -----------------------------------------------------
+
+    def _on_selected_page(self, *_):
+        tab = self.tab_view.get_selected_page()
+        if tab:
+            page = tab.get_child()
+            page.start()
+            tab.set_needs_attention(False)
+            self.app.withdraw_notification(page.session_id)
+            GLib.idle_add(lambda: page.terminal.grab_focus() and False)
+        self._sync_chrome()
+        self._save_tabs()
+
+    def _on_page_changed(self, page: SessionPage) -> None:
+        tab = self.pages.get(page.session_id)
+        if not tab:
+            return
+        tab.set_title(page.title)
+        tab.set_tooltip(f"{page.title}\n{display_path(page.cwd)}")
+        tab.set_loading(page.busy)
+        self._sync_chrome()
+
+    def _on_finished_turn(self, page: SessionPage) -> None:
+        tab = self.pages.get(page.session_id)
+        if not tab:
+            return
+        visible = self.is_active() and self.tab_view.get_selected_page() == tab
+        if visible:
+            return
+        tab.set_needs_attention(True)
+        self._sync_chrome()
+        if self.app.settings["notifications"] and not self.is_active():
+            note = Gio.Notification.new("Claude is waiting for you")
+            note.set_body(f"{page.title}\n{display_path(page.cwd)}")
+            note.set_default_action_and_target("app.focus-session", GLib.Variant.new_string(page.session_id))
+            self.app.send_notification(page.session_id, note)
+
+    def _on_active_changed(self, *_):
+        if self.is_active():
+            tab = self.tab_view.get_selected_page()
+            if tab:
+                tab.set_needs_attention(False)
+                self.app.withdraw_notification(tab.get_child().session_id)
+                self._sync_chrome()
+
+    def _sync_chrome(self) -> None:
+        tab = self.tab_view.get_selected_page()
+        if tab:
+            page = tab.get_child()
+            self.content_title.set_title(page.title)
+            self.content_title.set_subtitle(display_path(page.cwd))
+            self.set_title(f"{page.title} — Atrium")
+        else:
+            self.content_title.set_title("Atrium")
+            self.content_title.set_subtitle("")
+            self.set_title("Atrium")
+        status = {}
+        for sid, page_tab in self.pages.items():
+            page = page_tab.get_child()
+            if page_tab.get_needs_attention():
+                status[sid] = "attention"
+            elif page.busy:
+                status[sid] = "busy"
+            elif page.running:
+                status[sid] = "running"
+            else:
+                status[sid] = "open"
+        self.sidebar.set_status(status, tab.get_child().session_id if tab else None)
+
+    def _update_empty(self) -> None:
+        has_tabs = self.tab_view.get_n_pages() > 0
+        self.stack.set_visible_child_name("tabs" if has_tabs else "empty")
+
+    # ---- closing --------------------------------------------------------
+
+    def _on_close_page(self, view, tab):
+        page = tab.get_child()
+        if not page.running:
+            view.close_page_finish(tab, True)
+            return True
+
+        dialog = Adw.AlertDialog(
+            heading="Stop this session?",
+            body="Claude Code is still running in this tab. The conversation is saved and can be resumed later.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("close", "Stop and Close")
+        dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+
+        def on_response(_dialog, response):
+            confirm = response == "close"
+            if confirm:
+                page.terminate()
+            view.close_page_finish(tab, confirm)
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+        return True
+
+    def _on_page_detached(self, _view, tab, _position):
+        page = tab.get_child()
+        self.pages.pop(page.session_id, None)
+        self._update_empty()
+        self._sync_chrome()
+        self._save_tabs()
+        GLib.timeout_add(400, self._tick_once)
+
+    def _close_current(self) -> None:
+        tab = self.tab_view.get_selected_page()
+        if tab:
+            self.tab_view.close_page(tab)
+
+    def _on_close_request(self, *_):
+        if self._closing:
+            return False
+        self._save_window()
+        running = [t.get_child() for t in self.pages.values() if t.get_child().running]
+        if not running:
+            return False
+        dialog = Adw.AlertDialog(
+            heading="Quit Atrium?",
+            body=f"{len(running)} Claude Code session(s) are still running. They are saved and will reopen next time.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("quit", "Quit")
+        dialog.set_response_appearance("quit", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+
+        def on_response(_dialog, response):
+            if response == "quit":
+                for page in running:
+                    page.terminate()
+                self._closing = True
+                self.close()
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+        return True
+
+    # ---- persistence ----------------------------------------------------
+
+    def _save_tabs(self) -> None:
+        tabs = []
+        for i in range(self.tab_view.get_n_pages()):
+            page = self.tab_view.get_nth_page(i).get_child()
+            tabs.append({"id": page.session_id, "cwd": page.cwd, "title": page.title})
+        selected = self.tab_view.get_selected_page()
+        self.state["tabs"] = tabs
+        self.state["active"] = selected.get_child().session_id if selected else None
+        self.state["expanded"] = sorted(self.sidebar.expanded)
+        self.state.save()
+
+    def _save_window(self) -> None:
+        self.state["maximized"] = self.is_maximized()
+        if not self.is_maximized():
+            self.state["width"], self.state["height"] = self.get_default_size()
+        self.state["sidebar"] = self.split.get_show_sidebar()
+        self._save_tabs()
+
+    # ---- refresh --------------------------------------------------------
+
+    def refresh(self) -> None:
+        if self._scanning:
+            return
+        self._scanning = True
+
+        def work():
+            sessions = self.app.index.scan()
+            GLib.idle_add(self._apply_scan, sessions)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_scan(self, sessions):
+        self._scanning = False
+        self.sidebar.set_sessions(sessions)
+        return GLib.SOURCE_REMOVE
+
+    def _tick(self) -> bool:
+        self.refresh()
+        return GLib.SOURCE_CONTINUE
+
+    def _tick_once(self) -> bool:
+        self.refresh()
+        return GLib.SOURCE_REMOVE
+
+    # ---- helpers --------------------------------------------------------
+
+    def _with_page(self, fn) -> None:
+        tab = self.tab_view.get_selected_page()
+        if tab:
+            fn(tab.get_child())
+
+    def _current_cwd(self) -> str | None:
+        tab = self.tab_view.get_selected_page()
+        return tab.get_child().cwd if tab else None
+
+    def _session_cwd(self, session_id: str) -> str | None:
+        session = self.sidebar.session(session_id)
+        return session.cwd if session else None
+
+    def _focus_search(self) -> None:
+        self.split.set_show_sidebar(True)
+        self.sidebar.focus_search()
+
+    def _zoom(self, delta: float | None) -> None:
+        scale = 1.0 if delta is None else min(3.0, max(0.5, self.app.settings["font_scale"] + delta))
+        self.app.settings["font_scale"] = round(scale, 2)
+        self.app.settings.save()
+        self.apply_appearance()
+
+    def apply_appearance(self) -> None:
+        for tab in self.pages.values():
+            tab.get_child().apply_appearance()
+
+    def _open_folder(self, path: str | None) -> None:
+        if path and os.path.isdir(path):
+            Gtk.FileLauncher.new(Gio.File.new_for_path(path)).launch(self, None, None, None)
+
+    def _copy_resume(self, session_id: str) -> None:
+        cwd = self._session_cwd(session_id) or "."
+        self.get_clipboard().set(f"cd {GLib.shell_quote(cwd)} && claude --resume {session_id}")
+
+    def _on_session_menu(self, _sidebar, session_id, widget, x, y) -> None:
+        menu = Gio.Menu()
+        target = GLib.Variant.new_string(session_id)
+        main = Gio.Menu()
+        for label, action in (("Open", "resume-session"), ("Fork Conversation", "fork-session"), ("New Session Here", "new-like-session")):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value(f"win.{action}", target)
+            main.append_item(item)
+        menu.append_section(None, main)
+        extra = Gio.Menu()
+        for label, action in (("Open Folder", "reveal-session"), ("Copy Resume Command", "copy-resume-command"), ("Copy Session ID", "copy-session-id")):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value(f"win.{action}", target)
+            extra.append_item(item)
+        menu.append_section(None, extra)
+        popover = Gtk.PopoverMenu.new_from_model(menu)
+        popover.set_parent(widget)
+        popover.set_has_arrow(False)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popover.set_pointing_to(rect)
+        popover.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        popover.popup()
+
+    def focus_session(self, session_id: str) -> None:
+        tab = self.pages.get(session_id)
+        if tab:
+            self.tab_view.set_selected_page(tab)
+        self.present()

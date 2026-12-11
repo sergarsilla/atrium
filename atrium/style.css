@@ -89,3 +89,34 @@ image.error { color: @error_color; }
 
 .prompt-target { padding: 8px 12px; border-radius: 10px; background: alpha(currentColor, 0.05); }
 vte-terminal { padding: 6px 10px; }
+
+/* ---- avatars & home ---- */
+.avatar { border-radius: 9px; color: white; font-weight: 800; font-size: 0.95em; }
+.avatar.avatar-small { border-radius: 6px; font-size: 0.75em; }
+.avatar-0 { background: linear-gradient(135deg, #62a0ea, #1c71d8); }
+.avatar-1 { background: linear-gradient(135deg, #33d17a, #26a269); }
+.avatar-2 { background: linear-gradient(135deg, #f6d32d, #e5a50a); color: #3d3846; }
+.avatar-3 { background: linear-gradient(135deg, #ffa348, #e66100); }
+.avatar-4 { background: linear-gradient(135deg, #f66151, #c01c28); }
+.avatar-5 { background: linear-gradient(135deg, #dc8add, #9141ac); }
+.avatar-6 { background: linear-gradient(135deg, #5bc8af, #2190a4); }
+.avatar-7 { background: linear-gradient(135deg, #8b86f0, #4f48bb); }
+.avatar-8 { background: linear-gradient(135deg, #ff7eb6, #d6197a); }
+
+.project-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: @card_bg_color;
+  box-shadow: 0 0 0 1px alpha(currentColor, 0.08), 0 1px 3px alpha(black, 0.10);
+}
+flowboxchild:hover .project-card { background: mix(@card_bg_color, currentColor, 0.04); }
+flowboxchild { border-radius: 16px; padding: 0; }
+
+button.starter {
+  border-radius: 14px;
+  padding: 10px 16px;
+  background: alpha(currentColor, 0.05);
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.08);
+  font-weight: normal;
+}
+button.starter:hover { background: alpha(currentColor, 0.09); }

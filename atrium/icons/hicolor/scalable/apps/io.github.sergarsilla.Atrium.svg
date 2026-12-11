@@ -1,18 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3a3f58"/>
-      <stop offset="1" stop-color="#1f2233"/>
-    </linearGradient>
-    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffbe6f"/>
-      <stop offset="1" stop-color="#e66100"/>
-    </linearGradient>
+    <clipPath id="body"><rect x="10" y="8" width="108" height="108" rx="26"/></clipPath>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b86f0"/><stop offset="1" stop-color="#726ce0"/></linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5d57cf"/><stop offset="1" stop-color="#6862d9"/></linearGradient>
+    <linearGradient id="right" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#433cad"/><stop offset="1" stop-color="#4f48bb"/></linearGradient>
+    <linearGradient id="bottom" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#2f2985"/><stop offset="1" stop-color="#3b3496"/></linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#fff4d6"/><stop offset="0.55" stop-color="#ffd08a"/><stop offset="1" stop-color="#ff9e5e"/></linearGradient>
+    <linearGradient id="depth" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1650" stop-opacity="0.35"/><stop offset="1" stop-color="#1b1650" stop-opacity="0"/></linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#ffd9a0" stop-opacity="0.55"/><stop offset="1" stop-color="#ffd9a0" stop-opacity="0"/></radialGradient>
   </defs>
-  <rect x="8" y="12" width="112" height="104" rx="22" fill="url(#bg)"/>
-  <rect x="8" y="12" width="112" height="22" rx="11" fill="#ffffff" fill-opacity="0.06"/>
-  <circle cx="24" cy="23" r="3.5" fill="#ffffff" fill-opacity="0.35"/>
-  <circle cx="35" cy="23" r="3.5" fill="#ffffff" fill-opacity="0.25"/>
-  <path d="M32 56 L52 72 L32 88" fill="none" stroke="url(#glow)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="62" y="83" width="34" height="9" rx="4.5" fill="#f6f5f4"/>
+  <rect x="10" y="12" width="108" height="108" rx="26" fill="#221d63"/>
+  <g clip-path="url(#body)">
+    <polygon points="10,8 118,8 89,37 39,37" fill="url(#top)"/>
+    <polygon points="118,8 118,116 89,87 89,37" fill="url(#right)"/>
+    <polygon points="118,116 10,116 39,87 89,87" fill="url(#bottom)"/>
+    <polygon points="10,116 10,8 39,37 39,87" fill="url(#left)"/>
+    <path d="M10 8 L39 37 M118 8 L89 37 M118 116 L89 87 M10 116 L39 87" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.2"/>
+  </g>
+  <rect x="10.5" y="8.5" width="107" height="107" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <rect x="39" y="37" width="50" height="50" rx="11" fill="#1d1856"/>
+  <rect x="42.5" y="40.5" width="43" height="43" rx="8" fill="url(#light)"/>
+  <rect x="42.5" y="40.5" width="43" height="10" rx="8" fill="url(#depth)"/>
+  <path d="M54 54 L62 62 L54 70" fill="none" stroke="#2f2985" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="65" y="66.5" width="11" height="4.6" rx="2.3" fill="#2f2985"/>
 </svg>

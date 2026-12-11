@@ -38,6 +38,13 @@ HISTORY_BATCH = 30
 STICK_THRESHOLD = 80
 PROMPT_NOISE = ("<command-", "<local-command", "<system-reminder", "<bash-", "<task-notification", "Caveat:")
 
+STARTERS = (
+    "Explain how this project is organised",
+    "Review my uncommitted changes",
+    "Find and fix a bug",
+    "Write tests for the code I changed",
+)
+
 # Interactive TUI screens that have no stream-json equivalent.
 TERMINAL_ONLY = {
     "config", "settings", "mcp", "plugin", "plugins", "permissions", "agents", "hooks", "login",
@@ -115,6 +122,13 @@ class ChatView(Gtk.Box):
             vexpand=True,
         )
         self.empty.add_css_class("compact")
+        chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=2, column_spacing=8, row_spacing=8, halign=Gtk.Align.CENTER, homogeneous=True)
+        for text in STARTERS:
+            chip = Gtk.Button(label=text)
+            chip.add_css_class("starter")
+            chip.connect("clicked", lambda _b, t=text: self.composer.insert_text(t))
+            chips.append(chip)
+        self.empty.set_child(chips)
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         bottom.add_css_class("chat-bottom")
@@ -281,11 +295,24 @@ class ChatView(Gtk.Box):
         commands += [{"name": "clear", "description": "Start a new conversation in this folder"},
                      {"name": "terminal", "description": "Switch this session to the terminal view"}]
         self.composer.set_commands(commands)
-        self.composer.set_models([m for m in info.get("models", []) if isinstance(m, dict)], None)
+        self.composer.set_models([m for m in info.get("models", []) if isinstance(m, dict)], self._model_arg())
         mode = info.get("current_permission_mode")
         if mode:
             self.permission_mode = mode
             self.composer.set_mode(mode)
+
+    def _model_arg(self) -> str | None:
+        """The model forced through extra arguments, so the picker never shows the wrong one."""
+        try:
+            args = shlex.split(self.app.settings["extra_args"])
+        except ValueError:
+            return None
+        for i, arg in enumerate(args):
+            if arg == "--model" and i + 1 < len(args):
+                return args[i + 1]
+            if arg.startswith("--model="):
+                return arg.split("=", 1)[1]
+        return None
 
     def _on_exited(self, _agent, code: int, stderr: str) -> None:
         self.running = False

@@ -9,6 +9,8 @@ import uuid
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from . import markdown
+from .home import HomePage
+from .sidebar import relative_time
 from .tab import SessionTab
 from .sessions import find_transcript
 from .sidebar import Sidebar, display_path
@@ -81,16 +83,10 @@ class Window(Adw.ApplicationWindow):
         self.view_button.set_action_name("win.toggle-view")
         content_header.pack_end(self.view_button)
 
-        empty = Adw.StatusPage(
-            icon_name="utilities-terminal-symbolic",
-            title="No Session Open",
-            description="Pick a session on the left, or start a new one in any folder.",
-        )
-        start = Gtk.Button(label="New Session…", halign=Gtk.Align.CENTER)
-        start.add_css_class("pill")
-        start.add_css_class("suggested-action")
-        start.set_action_name("win.new-in-folder")
-        empty.set_child(start)
+        empty = HomePage(relative_time, display_path)
+        empty.connect("open-session", lambda _h, sid: self.open_session(sid))
+        empty.connect("new-in-folder", lambda _h, cwd: self.new_session(cwd))
+        self.home = empty
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_named(empty, "empty")
@@ -434,6 +430,7 @@ class Window(Adw.ApplicationWindow):
     def _apply_scan(self, sessions):
         self._scanning = False
         self.sidebar.set_sessions(sessions)
+        self.home.set_sessions(sessions)
         titles = {s.id: s.title for s in sessions}
         for sid, tab in self.pages.items():
             page = tab.get_child()

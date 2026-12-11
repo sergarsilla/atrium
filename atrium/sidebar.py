@@ -8,6 +8,7 @@ from collections import OrderedDict
 
 from gi.repository import GLib, GObject, Gtk, Pango
 
+from .home import avatar
 from .sessions import Session
 
 COLLAPSED_LIMIT = 5
@@ -56,7 +57,7 @@ class ProjectRow(Gtk.ListBoxRow):
         new.add_css_class("flat")
         new.add_css_class("circular")
         new.connect("clicked", lambda *_: on_new(cwd))
-        for child in (chevron, name, badge, new):
+        for child in (chevron, avatar(label, 22), name, badge, new):
             box.append(child)
         self.set_child(box)
         self.set_tooltip_text(display_path(cwd))

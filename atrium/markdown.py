@@ -88,8 +88,6 @@ def text_label(markup: str, css: tuple[str, ...] = ()) -> Gtk.Label:
 
 
 _buffers: "weakref.WeakSet[GtkSource.Buffer]" = weakref.WeakSet()
-
-
 def style_scheme() -> GtkSource.StyleScheme | None:
     manager = GtkSource.StyleSchemeManager.get_default()
     dark = Adw.StyleManager.get_default().get_dark()
@@ -115,7 +113,7 @@ def icon_button(icon: str, tooltip: str) -> Gtk.Button:
     return button
 
 
-def code_block(code: str, language: str = "", max_lines: int | None = None, wrap: bool = False) -> Gtk.Widget:
+def code_block(code: str, language: str = "", max_lines: int | None = None) -> Gtk.Widget:
     """Highlighted code. Long blocks show their first lines with a toggle, never a nested scroller."""
     code = code.rstrip("\n")
     lines = code.split("\n")
@@ -137,21 +135,16 @@ def code_block(code: str, language: str = "", max_lines: int | None = None, wrap
         editable=False,
         cursor_visible=False,
         monospace=True,
-        wrap_mode=Gtk.WrapMode.WORD_CHAR if wrap else Gtk.WrapMode.NONE,
+        # Long lines wrap: horizontal scrolling put a scrollbar over the last line and
+        # GTK did not count it in the block's height, hiding the code. Copy keeps the original.
+        wrap_mode=Gtk.WrapMode.WORD_CHAR,
         top_margin=8,
         bottom_margin=8,
         left_margin=12,
         right_margin=12,
     )
     view.add_css_class("code-view")
-    if wrap:
-        body: Gtk.Widget = view
-    else:
-        body = Gtk.ScrolledWindow(child=view, propagate_natural_height=True)
-        body.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
-        # A real scrollbar below the code, only when it overflows: the default overlay
-        # scrollbar appears on hover right on top of the last line.
-        body.set_overlay_scrolling(False)
+    body = view
 
     header = Gtk.Box(spacing=6, margin_start=12, margin_end=4, margin_top=2, margin_bottom=2)
     name = Gtk.Label(label=language, xalign=0, hexpand=True)

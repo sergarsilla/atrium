@@ -189,8 +189,8 @@ class Notice(Gtk.Box):
         row = Gtk.Box(spacing=8)
         icon = {"error": "dialog-error-symbolic", "warning": "dialog-warning-symbolic"}.get(kind, "dialog-information-symbolic")
         row.append(Gtk.Image.new_from_icon_name(icon))
-        label = Gtk.Label(label=text, xalign=0, wrap=True, hexpand=True, selectable=True)
-        row.append(label)
+        self.label = Gtk.Label(label=text, xalign=0, wrap=True, hexpand=True, selectable=True)
+        row.append(self.label)
         self.append(row)
         if detail:
             expander = Gtk.Expander(label="Details")
@@ -271,14 +271,14 @@ def tool_input_widget(name: str, data: dict, cwd: str, for_prompt: bool = False)
     data = data or {}
     limit = None if for_prompt else PREVIEW_LINES
     if name == "Bash" and data.get("command"):
-        return markdown.code_block(data["command"], "sh", max_lines=limit, wrap=for_prompt)
+        return markdown.code_block(data["command"], "sh", max_lines=limit)
     if name == "Edit":
-        return markdown.code_block(diff_text(data.get("old_string", ""), data.get("new_string", "")), "diff", max_lines=limit, wrap=for_prompt)
+        return markdown.code_block(diff_text(data.get("old_string", ""), data.get("new_string", "")), "diff", max_lines=limit)
     if name == "MultiEdit":
         chunks = [diff_text(e.get("old_string", ""), e.get("new_string", "")) for e in data.get("edits", [])]
-        return markdown.code_block("\n".join(chunks), "diff", max_lines=limit, wrap=for_prompt)
+        return markdown.code_block("\n".join(chunks), "diff", max_lines=limit)
     if name == "Write":
-        return markdown.code_block(data.get("content", ""), lang_for(data.get("file_path", "")), max_lines=limit or PREVIEW_LINES * 2, wrap=for_prompt)
+        return markdown.code_block(data.get("content", ""), lang_for(data.get("file_path", "")), max_lines=limit or PREVIEW_LINES * 2)
     if name in ("Read", "Glob", "Grep", "WebSearch", "WebFetch", "Skill", "TodoWrite"):
         return None
     if name in ("Task", "Agent") and data.get("prompt"):
@@ -289,7 +289,7 @@ def tool_input_widget(name: str, data: dict, cwd: str, for_prompt: bool = False)
         return markdown.render(data["plan"])
     if not data:
         return None
-    return markdown.code_block(json.dumps(data, indent=2, ensure_ascii=False), "json", max_lines=limit, wrap=for_prompt)
+    return markdown.code_block(json.dumps(data, indent=2, ensure_ascii=False), "json", max_lines=limit)
 
 
 class ToolCard(Gtk.Box):

@@ -87,6 +87,7 @@ class ChatView(Gtk.Box):
         self._stream_message: str | None = None
         self._prompt = None
         self._prompt_queue: list[dict] = []
+        self._limit_notice = None
         self._cli_commands: set[str] = set()
         self.remote_url: str | None = None
         self._stick = True
@@ -452,9 +453,7 @@ class ChatView(Gtk.Box):
         elif kind == "system":
             self._on_system(message)
         elif kind == "rate_limit_event":
-            info = message.get("rate_limit_info") or {}
-            if info.get("status") not in (None, "allowed"):
-                self.feed.append(Notice(f"Usage limit reached ({info.get('rateLimitType', 'limit')}).", "warning"))
+            self._on_rate_limit(message.get("rate_limit_info"))
 
     def _on_system(self, message: dict) -> None:
         subtype = message.get("subtype")
@@ -613,6 +612,38 @@ class ChatView(Gtk.Box):
         summary = " ".join(last_reply.split())[:140]
         self.emit("finished-turn", "error" if failed else "done", summary)
         self.emit("changed")
+
+    # ---- usage limits ---------------------------------------------------
+
+    LIMIT_NAMES = {"five_hour": "5-hour limit", "seven_day": "weekly limit", "seven_day_opus": "weekly Opus limit",
+                   "seven_day_sonnet": "weekly Sonnet limit"}
+
+    def _on_rate_limit(self, info) -> None:
+        """One notice per limit episode, updated in place: the CLI repeats this event on every retry."""
+        if not isinstance(info, dict):
+            return
+        status = info.get("status")
+        notice = self._limit_notice
+        if status in (None, "allowed"):
+            if notice is not None and notice.get_parent() is self.feed:
+                self.feed.remove(notice)
+            self._limit_notice = None
+            return
+        name = self.LIMIT_NAMES.get(info.get("rateLimitType"), "usage limit")
+        resets = info.get("resetsAt")
+        when = ""
+        if isinstance(resets, (int, float)) and resets > 0:
+            when = time.strftime(" It resets at %H:%M.", time.localtime(resets))
+        warning = status == "allowed_warning"
+        text = (f"You are close to your {name}.{when}" if warning else f"You reached your {name}.{when} Claude will continue when it resets.")
+        if notice is not None and notice.get_parent() is self.feed:
+            notice.label.set_label(text)
+            if self.feed.get_last_child() is not notice:  # keep it at the end, never duplicate it
+                self.feed.remove(notice)
+                self.feed.append(notice)
+            return
+        self._limit_notice = Notice(text, "warning")
+        self._append(self._limit_notice)
 
     # ---- meters and MCP ------------------------------------------------
 

@@ -231,3 +231,30 @@ class TasksPanelTests(unittest.TestCase):
         panel.handle({"subtype": "task_updated", "task_id": "s1", "patch": {"status": "killed", "end_time": 1797081859040}})
         self.assertEqual(panel.tasks["s1"].status, "killed")
         self.assertEqual(panel.running_count, 0)
+
+
+class RateLimitTests(unittest.TestCase):
+    def test_repeated_limit_events_keep_a_single_notice(self):
+        from atrium.chat import ChatView
+        from atrium.widgets import Notice
+
+        view = ChatView.__new__(ChatView)  # only the feed and the limit state are needed
+        Gtk.Box.__init__(view)
+        view.feed = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        view._limit_notice = None
+        view._show_empty = lambda show: None
+        view._turn_texts = []
+        notices = lambda: [w for w in _children(view.feed) if isinstance(w, Notice)]
+        for _ in range(20):
+            view._on_rate_limit({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1797090000})
+        self.assertEqual(len(notices()), 1)
+        self.assertIn("5-hour limit", notices()[0].label.get_label())
+        view._on_rate_limit({"status": "allowed"})
+        self.assertEqual(notices(), [])
+
+
+def _children(box):
+    child = box.get_first_child()
+    while child:
+        yield child
+        child = child.get_next_sibling()

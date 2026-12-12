@@ -123,6 +123,7 @@ class Application(Adw.Application):
         scale = float(self.settings["font_scale"])
         self._zoom.load_from_string(f".chat-view {{ font-size: {round(scale * 100)}%; }}")
 
+
     def apply_settings(self) -> None:
         self.settings.save()
         self.environment.set_override(self.settings["claude_path"])

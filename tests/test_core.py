@@ -175,3 +175,26 @@ class SoundTests(unittest.TestCase):
         if app.get_is_remote():
             self.skipTest("a development instance is already running")
         self.assertFalse(Gtk.Settings.get_default().get_property("gtk-error-bell"))
+
+
+class CommandRoutingTests(unittest.TestCase):
+    def test_aliases_and_routes(self):
+        from atrium import commands
+
+        cli = {"compact", "usage", "mcp", "model", "init", "my-skill"}
+        self.assertEqual(commands.canonical("rc"), "remote-control")
+        self.assertEqual(commands.route("rc", cli), "native")
+        self.assertEqual(commands.route("compact", cli), "send")       # the CLI runs it in the chat
+        self.assertEqual(commands.route("my-skill", cli), "send")      # skills and custom commands
+        self.assertEqual(commands.route("resume", cli), "terminal")    # needs the interactive TUI
+        self.assertEqual(commands.route("continue", cli), "terminal")  # alias of resume
+        self.assertEqual(commands.route("quit", cli), "native")
+
+    def test_suggestions_cover_every_builtin_once(self):
+        from atrium import commands
+
+        merged = commands.suggestions([{"name": "compact", "description": "from the CLI"}])
+        names = [c["name"] for c in merged]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(set(commands.BUILTINS) <= set(names))
+        self.assertEqual(next(c for c in merged if c["name"] == "resume")["tag"], "CLI view")

@@ -61,6 +61,7 @@ class Composer(Gtk.Box):
         "mode-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "model-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "mcp-opened": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        "remote-stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, cwd: str):
@@ -140,11 +141,43 @@ class Composer(Gtk.Box):
         self.context.append(self.context_label)
         bar.append(self.context)
 
+        # Shown while Remote Control is on: the link, copy/open, and stop.
+        self.remote_popover = Gtk.Popover()
+        remote_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=10, margin_bottom=10, margin_start=10, margin_end=10)
+        remote_title = Gtk.Label(label="Remote Control is on", xalign=0)
+        remote_title.add_css_class("heading")
+        remote_box.append(remote_title)
+        remote_hint = Gtk.Label(label="Continue this session from claude.ai/code or the Claude app.", xalign=0, wrap=True, max_width_chars=40)
+        remote_hint.add_css_class("dim-label")
+        remote_box.append(remote_hint)
+        self.remote_link = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=40)
+        self.remote_link.add_css_class("meta")
+        remote_box.append(self.remote_link)
+        remote_actions = Gtk.Box(spacing=6, halign=Gtk.Align.END)
+        copy_link = Gtk.Button(label="Copy Link")
+        copy_link.connect("clicked", lambda b: self.remote_url and b.get_clipboard().set(self.remote_url))
+        open_link = Gtk.Button(label="Open")
+        open_link.connect("clicked", lambda *_: self.remote_url and Gtk.UriLauncher.new(self.remote_url).launch(self.get_root(), None, None, None))
+        stop = Gtk.Button(label="Stop")
+        stop.add_css_class("destructive-action")
+        stop.connect("clicked", lambda *_: (self.remote_popover.popdown(), self.emit("remote-stop")))
+        for widget in (copy_link, open_link, stop):
+            remote_actions.append(widget)
+        remote_box.append(remote_actions)
+        self.remote_popover.set_child(remote_box)
+        self.remote_url: str | None = None
+        self.remote_button = Gtk.MenuButton(icon_name="atrium-remote-symbolic", popover=self.remote_popover,
+                                            tooltip_text="Remote Control is on", visible=False)
+        self.remote_button.add_css_class("flat")
+        self.remote_button.add_css_class("remote-on")
+        self.remote_button.update_property([Gtk.AccessibleProperty.LABEL], ["Remote Control is on"])
+
         self.mcp_popover = Gtk.Popover()
         self.mcp_button = Gtk.MenuButton(icon_name="network-server-symbolic", tooltip_text="MCP servers", popover=self.mcp_popover)
         self.mcp_button.add_css_class("flat")
         self.mcp_button.update_property([Gtk.AccessibleProperty.LABEL], ["MCP servers"])
         self.mcp_popover.connect("show", lambda p: self.emit("mcp-opened", p))
+        bar.append(self.remote_button)
         bar.append(self.mcp_button)
 
         self.model_list = Gtk.StringList.new(["Model"])
@@ -195,6 +228,11 @@ class Composer(Gtk.Box):
             self._syncing = True
             self.mode_drop.set_selected(index)
             self._syncing = False
+
+    def set_remote(self, url: str | None) -> None:
+        self.remote_url = url
+        self.remote_link.set_label(url or "")
+        self.remote_button.set_visible(bool(url))
 
     def set_context(self, used: int, total: int) -> None:
         if total <= 0:
@@ -412,10 +450,19 @@ class Composer(Gtk.Box):
             token, start, _ = current
             if token.startswith("/") and start.starts_line() and start.get_line() == 0:
                 query = token[1:].lower()
+                def matches(c):
+                    names = [c.get("name", "")] + list(c.get("aliases") or [])
+                    return any(query in n.lower() for n in names)
+
+                def rank(c):
+                    names = [c.get("name", "")] + list(c.get("aliases") or [])
+                    exact = any(n.lower() == query for n in names)
+                    prefix = any(n.lower().startswith(query) for n in names)
+                    return (not exact, not prefix, c.get("name", ""))
+
                 items = [
-                    ("/" + c["name"], c.get("description", ""), "command")
-                    for c in self.commands
-                    if query in c.get("name", "").lower()
+                    ("/" + c["name"], c.get("description", ""), "command", c.get("tag", ""), c.get("aliases") or [])
+                    for c in sorted((c for c in self.commands if matches(c)), key=rank)
                 ][:MAX_SUGGESTIONS]
             elif token.startswith("@"):
                 query = token[1:].lower()
@@ -423,19 +470,29 @@ class Composer(Gtk.Box):
                 if files is not None:
                     ranked = [f for f in files if query in f.lower()]
                     ranked.sort(key=lambda f: (not os.path.basename(f).lower().startswith(query), len(f)))
-                    items = [("@" + f, "", "file") for f in ranked[:MAX_SUGGESTIONS]]
+                    items = [("@" + f, "", "file", "", []) for f in ranked[:MAX_SUGGESTIONS]]
         if not items:
             self.popover.popdown()
             return
         while row := self.suggestions.get_row_at_index(0):
             self.suggestions.remove(row)
-        for value, description, kind in items:
+        for value, description, kind, tag, aliases in items:
             row = Gtk.ListBoxRow()
             row.value = value
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=4, margin_bottom=4, margin_start=6, margin_end=6)
+            head = Gtk.Box(spacing=8)
             name = Gtk.Label(label=value, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
             name.add_css_class("monospace")
-            box.append(name)
+            head.append(name)
+            if aliases:
+                alias = Gtk.Label(label=" ".join("/" + a for a in aliases), xalign=0)
+                alias.add_css_class("meta")
+                head.append(alias)
+            if tag:
+                badge = Gtk.Label(label=tag, xalign=1, hexpand=True)
+                badge.add_css_class("command-tag")
+                head.append(badge)
+            box.append(head)
             if description:
                 desc = Gtk.Label(label=description, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=70)
                 desc.add_css_class("caption")

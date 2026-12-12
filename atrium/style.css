@@ -179,3 +179,5 @@ menubutton.usage-warn > button { color: var(--atrium-light); }
 .shell-panel { border-top: 1px solid alpha(currentColor, 0.1); background: var(--view-bg-color); }
 .key-hint { font-family: monospace; font-size: 0.82em; padding: 0 5px; border-radius: 4px; background: alpha(currentColor, 0.10); }
 button.suggested-action .key-hint { background: alpha(currentColor, 0.18); }
+.command-tag { font-size: 0.78em; color: alpha(currentColor, 0.6); }
+menubutton.remote-on > button { color: var(--atrium-light); }

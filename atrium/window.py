@@ -414,6 +414,10 @@ class Window(Adw.ApplicationWindow):
             self.new_session(page.cwd)
         elif what == "open-session":
             self.open_session(arg)
+        elif what == "close-tab":
+            tab = self.pages.get(page.session_id)
+            if tab:
+                self.tab_view.close_page(tab)
         elif what == "terminal":
             self.switch_view(page, arg)
 

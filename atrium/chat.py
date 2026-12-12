@@ -12,6 +12,7 @@ import time
 from gi.repository import Adw, GLib, GObject, Gtk
 
 from .agent import ClaudeAgent
+from . import commands
 from .composer import Composer
 from .project_start import ProjectStart
 from .sessions import find_transcript
@@ -39,13 +40,6 @@ HISTORY_BATCH = 30
 STICK_THRESHOLD = 80
 PROMPT_NOISE = ("<command-", "<local-command", "<system-reminder", "<bash-", "<task-notification", "Caveat:")
 
-# Interactive TUI screens that have no stream-json equivalent.
-TERMINAL_ONLY = {
-    "config", "settings", "mcp", "plugin", "plugins", "permissions", "agents", "hooks", "login",
-    "logout", "doctor", "memory", "resume", "status", "ide", "theme", "vim", "terminal-setup",
-    "statusline", "privacy-settings", "export", "model", "output-style", "install-github-app",
-    "rewind", "upgrade", "usage", "bashes", "tasks", "add-dir", "feedback", "bug",
-}
 
 
 def _clean_user_text(content) -> str | None:
@@ -92,6 +86,8 @@ class ChatView(Gtk.Box):
         self._stream_message: str | None = None
         self._prompt = None
         self._prompt_queue: list[dict] = []
+        self._cli_commands: set[str] = set()
+        self.remote_url: str | None = None
         self._stick = True
         self._pin_pending = False
         self._tick_source = 0
@@ -151,6 +147,7 @@ class ChatView(Gtk.Box):
         self.composer.connect("mode-changed", lambda _c, mode: self._set_mode(mode))
         self.composer.connect("model-changed", lambda _c, model: self.agent and self.agent.set_model(None if model == "default" else model))
         self.composer.connect("mcp-opened", lambda _c, popover: self._show_mcp(popover))
+        self.composer.connect("remote-stop", lambda *_: self.toggle_remote_control())
         bottom.append(self.composer)
 
         self.bottom_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -309,10 +306,10 @@ class ChatView(Gtk.Box):
         self._spawn()
 
     def _on_ready(self, _agent, info: dict) -> None:
-        commands = [c for c in info.get("commands", []) if isinstance(c, dict)]
-        commands += [{"name": "clear", "description": "Start a new conversation in this folder"},
-                     {"name": "terminal", "description": "Switch this session to the terminal view"}]
-        self.composer.set_commands(commands)
+        reported = [c for c in info.get("commands", []) if isinstance(c, dict)]
+        self._cli_commands = {str(c.get("name", "")) for c in reported}
+        self._remote_available = bool(info.get("remote_control_available"))
+        self.composer.set_commands(commands.suggestions(reported))
         self.composer.set_models([m for m in info.get("models", []) if isinstance(m, dict)], self._model_arg())
         mode = info.get("current_permission_mode")
         if mode:
@@ -335,6 +332,8 @@ class ChatView(Gtk.Box):
 
     def _on_exited(self, _agent, code: int, stderr: str) -> None:
         self.running = False
+        if self.remote_url:
+            self._remote_changed(None)
         self._set_busy(False)
         self._prompt_queue.clear()
         self._clear_prompt()
@@ -669,14 +668,19 @@ class ChatView(Gtk.Box):
 
     def _on_submit(self, _composer, text: str, attachments) -> None:
         if text.startswith("/"):
-            name = text[1:].split(" ", 1)[0].lower()
-            if name == "clear":
-                self.emit("request", "new-session", "")
+            typed, _, argument = text[1:].partition(" ")
+            name = commands.canonical(typed.lower())
+            where = commands.route(name, self._cli_commands)
+            if where == "native":
+                self._run_native(name, argument.strip())
                 return
-            if name == "terminal":
-                self.emit("request", "terminal", "")
+            if name == "model" and not argument.strip():
+                self.composer.model_drop.activate()  # the picker, like the TUI's /model
                 return
-            if name in TERMINAL_ONLY:
+            if name == "mcp" and not argument.strip():
+                self.composer.mcp_button.popup()
+                return
+            if where == "terminal":
                 self.emit("request", "terminal", text)
                 return
         if not self.agent or not self.running:
@@ -696,6 +700,45 @@ class ChatView(Gtk.Box):
         self._stick = True
         self._set_busy(True)
         self._scroll_to_end()
+
+    # ---- native slash commands -----------------------------------------
+
+    def _run_native(self, name: str, argument: str) -> None:
+        if name == "clear":
+            self.emit("request", "new-session", "")
+        elif name == "terminal":
+            self.emit("request", "terminal", "")
+        elif name == "exit":
+            self.emit("request", "close-tab", "")
+        elif name == "remote-control":
+            self.toggle_remote_control()
+
+    def toggle_remote_control(self) -> None:
+        if not self.agent or not self.running:
+            self.feed.append(Notice("Start the session before turning on Remote Control.", "warning"))
+            return
+        if self.remote_url:
+            self.agent.request("remote_control", {"enabled": False}, lambda _r: self._remote_changed(None))
+            return
+        if not getattr(self, "_remote_available", True):
+            self._append(Notice("Remote Control is not available for this account. It needs a claude.ai subscription.", "warning"))
+            return
+
+        def enabled(data):
+            url = data.get("session_url") if isinstance(data, dict) else None
+            if isinstance(url, str) and url.startswith("https://"):
+                self._remote_changed(url)
+            else:
+                self._append(Notice("Remote Control could not start. Check that you are signed in with a claude.ai account.", "error"))
+
+        self.agent.request("remote_control", {"enabled": True}, enabled)
+
+    def _remote_changed(self, url: str | None) -> None:
+        self.remote_url = url
+        self.composer.set_remote(url)
+        if url:
+            self._append(Notice(f"Remote Control is on. Open this session from claude.ai or the Claude app: {url}"))
+        self.emit("changed")
 
     def interrupt(self) -> None:
         if self.agent and self.busy:

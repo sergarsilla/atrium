@@ -9,13 +9,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import atrium  # noqa: E402,F401  (pins GI versions)
+import atrium  # noqa: E402,F401  pins GI versions
+
+assert atrium.APP_ID
 from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
 
 Adw.init()
 
 from atrium import config, markdown  # noqa: E402
-from atrium.sessions import SessionIndex, parse_session  # noqa: E402
+from atrium.sessions import SessionIndex  # noqa: E402
 from atrium.sidebar import Sidebar, UsageMeter  # noqa: E402
 from atrium.transcript import load_history  # noqa: E402
 from atrium.widgets import thumbnail  # noqa: E402

@@ -190,7 +190,8 @@ class ChatView(Gtk.Box):
 
     @property
     def needs_confirm(self) -> bool:
-        return self.busy or self._prompt is not None
+        # A pending CLI request counts; the folder-trust card does not (nothing runs yet).
+        return self.busy or bool(self._prompt is not None and getattr(self._prompt, "request_id", ""))
 
     def copy(self) -> None:
         widget = self.get_root().get_focus() if self.get_root() else None

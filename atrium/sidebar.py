@@ -197,7 +197,7 @@ class UsageMeter(Gtk.Box):
 
 class Sidebar(Gtk.Box):
     __gsignals__ = {
-        "open-session": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "open-session": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "new-in-folder": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "session-menu": (GObject.SignalFlags.RUN_FIRST, None, (str, Gtk.Widget, float, float)),
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
@@ -251,6 +251,9 @@ class Sidebar(Gtk.Box):
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_right_click)
         self.list.add_controller(click)
+        middle = Gtk.GestureClick(button=2)
+        middle.connect("pressed", self._on_middle_click)
+        self.list.add_controller(middle)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.list.add_controller(keys)
@@ -439,9 +442,25 @@ class Sidebar(Gtk.Box):
         self._persist()
         self.rebuild(force=True)
 
+    @staticmethod
+    def _target() -> str:
+        """Browser rules: plain = this tab, Ctrl = background tab, Ctrl+Shift = new tab in front."""
+        seat = Gdk.Display.get_default().get_default_seat()
+        keyboard = seat.get_keyboard() if seat else None
+        state = keyboard.get_modifier_state() if keyboard else 0
+        if state & Gdk.ModifierType.CONTROL_MASK:
+            return "foreground" if state & Gdk.ModifierType.SHIFT_MASK else "background"
+        return "current"
+
+    def _on_middle_click(self, gesture, _n, _x, y) -> None:
+        row = self.list.get_row_at_y(int(y))
+        if isinstance(row, SessionRow):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self.emit("open-session", row.session.id, "background")
+
     def _on_row_activated(self, _list, row) -> None:
         if isinstance(row, SessionRow):
-            self.emit("open-session", row.session.id)
+            self.emit("open-session", row.session.id, self._target())
         elif isinstance(row, ProjectRow):
             self.expanded.symmetric_difference_update({row.cwd})
             self._persist()

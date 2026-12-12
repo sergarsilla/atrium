@@ -8,12 +8,14 @@ from . import sounds
 
 SHORTCUTS = (
     ("Sessions", (
-        ("New session in current project", "<Control><Shift>t"),
+        ("New session in current project", "<Control>t"),
         ("New session in folder…", "<Control><Shift>o"),
-        ("Close tab", "<Control><Shift>w"),
-        ("Next / previous tab", "<Control>Page_Down"),
+        ("Close tab", "<Control>w"),
+        ("Reopen closed tab", "<Control><Shift>t"),
+        ("Back / forward in this tab", "<Alt>Left"),
+        ("Next / previous tab", "<Control>Tab"),
         ("Go to tab 1–9", "<Alt>1"),
-        ("Search sessions", "<Control><Shift>f"),
+        ("Search sessions", "<Control>k"),
         ("Toggle sidebar", "F9"),
         ("Switch chat / terminal view", "<Control><Shift>e"),
         ("Shell in the session's folder", "<Control>grave"),

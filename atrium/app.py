@@ -16,9 +16,11 @@ from .sessions import SessionIndex, projects_dir
 from .window import Window
 
 ACCELS = {
-    "win.new-session": ["<Control><Shift>t"],
+    "win.reopen-closed": ["<Control><Shift>t"],
     "win.new-in-folder": ["<Control><Shift>o"],
     "win.close-tab": ["<Control><Shift>w"],
+    "win.back": ["Back"],
+    "win.forward": ["Forward"],
     "win.copy": ["<Control><Shift>c"],
     "win.paste": ["<Control><Shift>v"],
     "win.search": ["<Control><Shift>f"],

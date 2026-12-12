@@ -26,6 +26,9 @@ class Window(Adw.ApplicationWindow):
         self._scanning = False
         self._closing = False
         self._restoring = False
+        self._closed: list[dict] = []          # reopen with Ctrl+Shift+T, newest last
+        self._history: dict[str, tuple[list[str], list[str]]] = {}  # per tab: (back, forward)
+        self._replacing: set[str] = set()       # tabs being swapped in place, not "closed"
 
         self.set_default_size(self.state["width"], self.state["height"])
         if self.state["maximized"]:
@@ -47,7 +50,7 @@ class Window(Adw.ApplicationWindow):
     def _build(self) -> None:
         self.sidebar = Sidebar(self.state)
         self.sidebar.connect("changed", lambda *_: (self._apply_titles(), self._sync_usage()))
-        self.sidebar.connect("open-session", lambda _s, sid: self.open_session(sid))
+        self.sidebar.connect("open-session", lambda _s, sid, where: self.open_session(sid, where))
         self.sidebar.connect("new-in-folder", lambda _s, cwd: self.new_session(cwd))
         self.sidebar.connect("session-menu", self._on_session_menu)
 
@@ -75,6 +78,8 @@ class Window(Adw.ApplicationWindow):
         self.tab_view.connect("close-page", self._on_close_page)
         self.tab_view.connect("page-detached", self._on_page_detached)
         self.tab_bar = Adw.TabBar(view=self.tab_view, autohide=True)
+        self._setup_tab_menu()
+        self._setup_browser_keys()
 
         self.content_title = Adw.WindowTitle(title="Atrium")
         content_header = Adw.HeaderBar()
@@ -128,6 +133,9 @@ class Window(Adw.ApplicationWindow):
     def _install_actions(self) -> None:
         simple = {
             "new-session": lambda *_: self.new_session(self._current_cwd()),
+            "reopen-closed": lambda *_: self.reopen_closed(),
+            "back": lambda *_: self._go_history(back=True),
+            "forward": lambda *_: self._go_history(back=False),
             "new-in-folder": lambda *_: self.choose_folder(),
             "close-tab": lambda *_: self._close_current(),
             "copy": lambda *_: self._with_page(lambda p: p.copy()),
@@ -162,14 +170,80 @@ class Window(Adw.ApplicationWindow):
             action.connect("activate", lambda _a, value, cb=callback: cb(value.get_string()))
             self.add_action(action)
 
+    # ---- browser-style tabs ---------------------------------------------
+
+    def _setup_tab_menu(self) -> None:
+        menu = Gio.Menu()
+        first = Gio.Menu()
+        first.append("Pin Tab", "tab.pin")
+        first.append("Unpin Tab", "tab.unpin")
+        menu.append_section(None, first)
+        second = Gio.Menu()
+        second.append("Close Other Tabs", "tab.close-others")
+        second.append("Close Tabs to the Right", "tab.close-right")
+        second.append("Reopen Closed Tab", "win.reopen-closed")
+        menu.append_section(None, second)
+        third = Gio.Menu()
+        third.append("Close Tab", "tab.close")
+        menu.append_section(None, third)
+        self.tab_view.set_menu_model(menu)
+
+        group = Gio.SimpleActionGroup()
+        self._menu_tab = None
+
+        def act(name, fn):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda *_: self._menu_tab and fn(self._menu_tab))
+            group.add_action(action)
+            return action
+
+        pin = act("pin", lambda t: self.tab_view.set_page_pinned(t, True))
+        unpin = act("unpin", lambda t: self.tab_view.set_page_pinned(t, False))
+        act("close", lambda t: self.tab_view.close_page(t))
+        act("close-others", lambda t: self.tab_view.close_other_pages(t))
+        act("close-right", lambda t: self.tab_view.close_pages_after(t))
+        self.insert_action_group("tab", group)
+
+        def setup(_view, tab):
+            self._menu_tab = tab
+            if tab is not None:
+                pin.set_enabled(not tab.get_pinned())
+                unpin.set_enabled(tab.get_pinned())
+
+        self.tab_view.connect("setup-menu", setup)
+
+    def _setup_browser_keys(self) -> None:
+        """Firefox keys whose combos terminals also use (delete word, transpose,
+        kill line, word jumps): handled in the bubble phase, so a focused terminal
+        (Claude Code's TUI or the shell) consumes them first."""
+        controller = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.BUBBLE)
+        for accel, action in (
+            ("<Control>w", "win.close-tab"),
+            ("<Control>t", "win.new-session"),
+            ("<Control>k", "win.search"),
+            ("<Alt>Left", "win.back"),
+            ("<Alt>Right", "win.forward"),
+        ):
+            controller.add_shortcut(Gtk.Shortcut(trigger=Gtk.ShortcutTrigger.parse_string(accel), action=Gtk.NamedAction.new(action)))
+        self.add_controller(controller)
+        # Mouse side buttons, as in browsers.
+        mouse = Gtk.GestureClick(button=0)
+        mouse.connect("pressed", self._on_mouse_button)
+        self.add_controller(mouse)
+
+    def _on_mouse_button(self, gesture, *_):
+        button = gesture.get_current_button()
+        if button in (8, 9):
+            self._go_history(back=button == 8)
+
     # ---- sessions -------------------------------------------------------
 
-    def _make_page(self, session_id: str, cwd: str, title: str, mode: str, source_id: str | None = None, select=True, view=None):
+    def _make_page(self, session_id: str, cwd: str, title: str, mode: str, source_id: str | None = None, select=True, view=None, position=None):
         page_widget = SessionTab(self.app, session_id, cwd, title, mode, source_id, view or self.app.settings["default_view"])
         page_widget.connect("changed", self._on_page_changed)
         page_widget.connect("finished-turn", self._on_finished_turn)
         page_widget.connect("request", self._on_page_request)
-        tab = self.tab_view.append(page_widget)
+        tab = self.tab_view.append(page_widget) if position is None else self.tab_view.insert(page_widget, position)
         tab.set_title(title)
         tab.set_tooltip(f"{title}\n{display_path(cwd)}")
         tab.set_indicator_activatable(False)
@@ -181,14 +255,75 @@ class Window(Adw.ApplicationWindow):
         self._save_tabs()
         return tab
 
-    def open_session(self, session_id: str) -> None:
+    def open_session(self, session_id: str, where: str = "current") -> None:
+        """Open like a browser link: in this tab, a background tab or a new front tab."""
         if session_id in self.pages:
+            # One conversation never runs twice: an open session is always just shown.
             self.tab_view.set_selected_page(self.pages[session_id])
             return
         session = self.sidebar.session(session_id)
         if not session:
             return
-        self._make_page(session.id, session.cwd, session.title, "resume")
+        current = self.tab_view.get_selected_page()
+        title = self.sidebar.title_of(session)
+        if where == "current" and current is not None:
+            self._replace(current, session.id, session.cwd, title)
+        else:
+            self._make_page(session.id, session.cwd, title, "resume", select=where != "background")
+
+    def _replace(self, tab, session_id: str, cwd: str, title: str, push_history: bool = True) -> None:
+        old = tab.get_child()
+
+        def swap():
+            back, forward = self._history.pop(old.session_id, ([], []))
+            if push_history:
+                back, forward = back + [old.session_id], []
+            self._history[session_id] = (back[-50:], forward)
+            position = self.tab_view.get_page_position(tab)
+            self._make_page(session_id, cwd, title, "resume", position=position)
+            self._replacing.add(old.session_id)
+            old.terminate()
+            self.tab_view.close_page(tab)
+
+        if old.needs_confirm:
+            self._confirm("Leave this session?", "Claude is still working or waiting for you in this tab. Opening another chat here stops it; the conversation is saved.", "Open Here", swap)
+        else:
+            swap()
+
+    def _go_history(self, back: bool) -> None:
+        tab = self.tab_view.get_selected_page()
+        if not tab:
+            return
+        sid = tab.get_child().session_id
+        past, future = self._history.get(sid, ([], []))
+        stack = past if back else future
+        while stack:
+            target = stack.pop()
+            session = self.sidebar.session(target)
+            if not session or target in self.pages:
+                continue
+            if back:
+                future.append(sid)
+            else:
+                past.append(sid)
+            self._history[sid] = (past, future)
+            self._replace(tab, target, session.cwd, self.sidebar.title_of(session), push_history=False)
+            # _replace moved this tab's history to the new id; keep the stacks we just edited.
+            self._history[target] = (past, future)
+            return
+
+    def reopen_closed(self) -> None:
+        while self._closed:
+            entry = self._closed.pop()
+            if entry["id"] in self.pages:
+                continue
+            mode = "resume" if find_transcript(entry["id"], self.app.projects_root) else "new"
+            position = min(entry["position"], self.tab_view.get_n_pages())
+            tab = self._make_page(entry["id"], entry["cwd"], entry["title"], mode, view=entry["view"], position=position)
+            self._history[entry["id"]] = entry["history"]
+            if entry["pinned"]:
+                self.tab_view.set_page_pinned(tab, True)
+            return
 
     def fork_session(self, session_id: str) -> None:
         session = self.sidebar.session(session_id)
@@ -229,7 +364,9 @@ class Window(Adw.ApplicationWindow):
             if not sid or not cwd or sid in self.pages:
                 continue
             mode = "resume" if find_transcript(sid, root) else "new"
-            self._make_page(sid, cwd, title, mode, select=False, view=entry.get("view"))
+            restored = self._make_page(sid, cwd, title, mode, select=False, view=entry.get("view"))
+            if entry.get("pinned") is True:
+                self.tab_view.set_page_pinned(restored, True)
         self._restoring = False
         target = self.pages.get(active) or (self.tab_view.get_nth_page(0) if self.tab_view.get_n_pages() else None)
         if target:
@@ -376,9 +513,22 @@ class Window(Adw.ApplicationWindow):
 
     # ---- closing --------------------------------------------------------
 
+    def _remember_closed(self, tab) -> None:
+        page = tab.get_child()
+        if page.session_id in self._replacing:
+            return
+        self._closed.append({
+            "id": page.session_id, "cwd": page.cwd, "title": page.title, "view": page.kind,
+            "position": self.tab_view.get_page_position(tab), "pinned": tab.get_pinned(),
+            "history": self._history.pop(page.session_id, ([], [])),
+        })
+        del self._closed[:-25]
+
     def _on_close_page(self, view, tab):
         page = tab.get_child()
-        if not page.needs_confirm:
+        if page.session_id in self._replacing or not page.needs_confirm:
+            self._remember_closed(tab)
+            self._replacing.discard(page.session_id)
             page.terminate()
             view.close_page_finish(tab, True)
             return True
@@ -395,6 +545,7 @@ class Window(Adw.ApplicationWindow):
         def on_response(_dialog, response):
             confirm = response == "close"
             if confirm:
+                self._remember_closed(tab)
                 page.terminate()
             view.close_page_finish(tab, confirm)
 
@@ -450,7 +601,8 @@ class Window(Adw.ApplicationWindow):
         tabs = []
         for i in range(self.tab_view.get_n_pages()):
             page = self.tab_view.get_nth_page(i).get_child()
-            tabs.append({"id": page.session_id, "cwd": page.cwd, "title": page.title, "view": page.kind})
+            tabs.append({"id": page.session_id, "cwd": page.cwd, "title": page.title, "view": page.kind,
+                         "pinned": self.tab_view.get_nth_page(i).get_pinned()})
         selected = self.tab_view.get_selected_page()
         self.state["tabs"] = tabs
         self.state["active"] = selected.get_child().session_id if selected else None

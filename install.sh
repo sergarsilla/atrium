@@ -18,6 +18,17 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   exit 0
 fi
 
+# Present but too old (e.g. Debian 12, Ubuntu 24.04): say so instead of listing packages again.
+versions=$(python3 -I -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); from gi.repository import Gtk, Adw; print(Gtk.get_minor_version(), Adw.MINOR_VERSION)' 2>/dev/null || true)
+if [ -n "$versions" ]; then
+  read -r gtk_minor adw_minor <<< "$versions"
+  if [ "$gtk_minor" -lt 16 ] || [ "$adw_minor" -lt 6 ]; then
+    echo "This system has GTK 4.$gtk_minor and libadwaita 1.$adw_minor; Atrium needs GTK 4.16+ and libadwaita 1.6+." >&2
+    echo "Tested: Debian 13 and Ubuntu 25.04 or newer, Arch Linux." >&2
+    exit 1
+  fi
+fi
+
 if ! python3 -I - <<'PY' 2>/dev/null
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("Vte", "3.91")
@@ -30,7 +41,7 @@ then
   cat >&2 <<'MSG'
 Missing dependencies: Python GObject, GTK 4, GTK >= 4.16, libadwaita >= 1.6, VTE for GTK 4, GtkSourceView 5 and markdown-it-py.
   Arch:          sudo pacman -S --needed python-gobject gtk4 libadwaita vte4 gtksourceview5 python-markdown-it-py
-  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 gir1.2-gtksource-5 python3-markdown-it
+  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 gir1.2-gtksource-5 python3-markdown-it sound-theme-freedesktop
   Fedora:        sudo dnf install python3-gobject gtk4 libadwaita vte291-gtk4 gtksourceview5 python3-markdown-it-py
   openSUSE:      sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Vte-3_91 typelib-1_0-GtkSource-5 python3-markdown-it-py
 MSG

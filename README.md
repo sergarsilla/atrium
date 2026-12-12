@@ -39,7 +39,27 @@ markdown-it-py, and Claude Code itself.
 ```
 
 The installer checks the dependencies and prints the package names for Arch, Debian/Ubuntu,
-Fedora and openSUSE if any are missing.
+Fedora and openSUSE if any are missing. It installs for your user only and needs no root.
+
+| System | Status |
+|---|---|
+| Debian 13 (trixie) | Works, test suite passes |
+| Ubuntu 25.04 or newer | GTK 4.18 and libadwaita 1.7, supported |
+| Arch Linux | Works, development platform |
+| Debian 12, Ubuntu 24.04 | Not supported: GTK and libadwaita are too old |
+
+### Debian 13 / Ubuntu 25.04+
+
+```sh
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 \
+  gir1.2-gtksource-5 python3-markdown-it sound-theme-freedesktop git
+git clone https://github.com/sergarsilla/atrium.git
+cd atrium && ./install.sh
+```
+
+Claude Code must be installed and logged in for the same user (`claude` on your PATH in a
+login shell). `sound-theme-freedesktop` only provides the notification sounds; without it
+Atrium stays silent. Update later with `git pull && ./install.sh`.
 
 ## Security notes
 

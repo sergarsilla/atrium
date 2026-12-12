@@ -85,6 +85,7 @@ class SessionTab(Gtk.Box):
     busy = property(lambda self: self.view.busy)
     kind = property(lambda self: self.view.kind)
     needs_confirm = property(lambda self: self.view.needs_confirm)
+    running_tasks = property(lambda self: self.view.running_tasks)
 
     def start(self) -> None:
         self.view.start()

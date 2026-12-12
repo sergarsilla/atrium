@@ -449,6 +449,9 @@ class Window(Adw.ApplicationWindow):
         tab.set_title(page.title)
         tab.set_tooltip(f"{page.title}\n{display_path(page.cwd)}")
         tab.set_loading(page.busy)
+        tasks = page.running_tasks
+        tab.set_indicator_icon(Gio.ThemedIcon.new("atrium-tasks-symbolic") if tasks else None)
+        tab.set_indicator_tooltip(f"{tasks} running in the background" if tasks else "")
         self._sync_chrome()
 
     def _on_finished_turn(self, page: SessionTab, kind: str, detail: str) -> None:

@@ -333,7 +333,15 @@ class ToolCard(Gtk.Box):
             row.append(widget)
         self.header.set_child(row)
         self.header.connect("clicked", lambda *_: self.toggle())
-        self.append(self.header)
+        self.header.set_hexpand(True)
+        # Like Ctrl+B in the CLI: move a running shell or subagent to the background.
+        self.background_button = Gtk.Button(icon_name="go-bottom-symbolic", tooltip_text="Run in background", visible=False, valign=Gtk.Align.CENTER)
+        self.background_button.add_css_class("flat")
+        self.background_button.update_property([Gtk.AccessibleProperty.LABEL], ["Run in background"])
+        line = Gtk.Box()
+        line.append(self.header)
+        line.append(self.background_button)
+        self.append(line)
 
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.body.add_css_class("tool-body")
@@ -361,8 +369,15 @@ class ToolCard(Gtk.Box):
         if widget:
             self.input_slot.append(widget)
 
+    def offer_background(self, callback) -> None:
+        if self.done:
+            return
+        self.background_button.connect("clicked", lambda *_: (callback(self.tool_id), self.background_button.set_visible(False)))
+        self.background_button.set_visible(True)
+
     def set_result(self, content, is_error: bool) -> None:
         self.done = True
+        self.background_button.set_visible(False)
         self.status.set_visible_child_name("error" if is_error else "ok")
         text = result_text(content).strip()
         if len(text) > MAX_RESULT_CHARS:
@@ -381,8 +396,8 @@ class ToolCard(Gtk.Box):
         if is_error:
             self.add_css_class("failed")
 
-    def subagent_progress(self, description: str) -> None:
-        self.subagent_steps += 1
+    def subagent_progress(self, description: str, tool_uses: int | None = None) -> None:
+        self.subagent_steps = tool_uses if tool_uses is not None else self.subagent_steps + 1
         steps = "1 step" if self.subagent_steps == 1 else f"{self.subagent_steps} steps"
         self.summary.set_label(f"{self.data.get('description', '')}, {steps}, now {description}")
 

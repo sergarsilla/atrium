@@ -195,6 +195,8 @@ class TerminalView(Gtk.Box):
         self.app.environment.set_override(self.app.settings["claude_path"])
         self._spawn()
 
+    running_tasks = 0  # the TUI shows its own background tasks
+
     @property
     def needs_confirm(self) -> bool:
         return self.busy

@@ -14,6 +14,7 @@ from gi.repository import Adw, GLib, GObject, Gtk
 from .agent import ClaudeAgent
 from . import commands
 from .composer import Composer
+from .tasks import TasksPanel
 from .project_start import ProjectStart
 from .sessions import find_transcript
 from .transcript import load_history
@@ -118,6 +119,11 @@ class ChatView(Gtk.Box):
         # the conversation starts.
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.dock = bottom
+        self.task_panel = TasksPanel()
+        self.task_panel.connect("stop", lambda _p, task_id: self.agent and self.agent.request("stop_task", {"task_id": task_id}))
+        self.task_panel.connect("output", self._task_output)
+        self.task_panel.connect("changed", lambda *_: self.emit("changed"))
+        bottom.append(self.task_panel)
         self.todos = TodoPanel()
         bottom.append(self.todos)
 
@@ -332,6 +338,7 @@ class ChatView(Gtk.Box):
 
     def _on_exited(self, _agent, code: int, stderr: str) -> None:
         self.running = False
+        self.task_panel.stop_all()
         if self.remote_url:
             self._remote_changed(None)
         self._set_busy(False)
@@ -467,10 +474,21 @@ class ChatView(Gtk.Box):
             self.feed.append(Divider("Conversation compacted"))
         elif subtype == "api_retry" or subtype == "api_error":
             self.status_label.set_label("The API returned an error, retrying")
+        elif subtype in ("task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"):
+            note = self.task_panel.handle(message)
+            card = self._tools.get(str(message.get("tool_use_id") or ""))
+            if card and subtype == "task_progress" and message.get("description"):
+                usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+                tool_uses = usage.get("tool_uses")
+                card.subagent_progress(str(message["description"]), tool_uses if isinstance(tool_uses, int) else None)
+            if note:
+                self._append(Divider(note))
 
     def _on_stream(self, event: dict) -> None:
         etype = event.get("type")
         if etype == "message_start":
+            if not self.busy:
+                self._set_busy(True)  # Claude resumed on its own, e.g. after a background task ended
             self._stream_message = (event.get("message") or {}).get("id")
             self._stream_blocks = {}
         elif etype == "content_block_start":
@@ -486,6 +504,8 @@ class ChatView(Gtk.Box):
                 self._thinking[key] = widget
             elif btype in ("tool_use", "server_tool_use"):
                 widget = self._tool_card(block.get("id", key), block.get("name", "tool"), block.get("input") or {})
+                if widget.name in ("Bash", "Agent", "Task"):  # live only, never for saved history
+                    widget.offer_background(lambda tid: self.agent and self.agent.request("background_tasks", {"tool_use_id": tid}))
             else:
                 return
             self._stream_blocks[index] = widget
@@ -544,6 +564,16 @@ class ChatView(Gtk.Box):
             card = ToolCard(tool_id, name, data, self.cwd)
             self._tools[tool_id] = card
         return card
+
+    def _task_output(self, _panel, task_id: str, show) -> None:
+        if self.agent and self.running:
+            self.agent.request("get_task_output", {"task_id": task_id}, show)
+        else:
+            show(None)
+
+    @property
+    def running_tasks(self) -> int:
+        return self.task_panel.running_count
 
     def _apply_tool_results(self, content, _event) -> None:
         if not isinstance(content, list):

@@ -198,3 +198,36 @@ class CommandRoutingTests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(set(commands.BUILTINS) <= set(names))
         self.assertEqual(next(c for c in merged if c["name"] == "resume")["tag"], "CLI view")
+
+
+class TasksPanelTests(unittest.TestCase):
+    """Background shells and subagents, fed with the CLI's own task events."""
+
+    def test_lifecycle_and_notes(self):
+        from atrium.tasks import TasksPanel
+
+        panel = TasksPanel()
+        panel.handle({"subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "description": "Check logs",
+                      "subagent_type": "general-purpose", "tool_use_id": "t1", "is_backgrounded": True})
+        panel.handle({"subtype": "task_progress", "task_id": "a1", "description": "Running grep", "usage": {"tool_uses": 3}})
+        panel.handle({"subtype": "task_started", "task_id": "b1", "task_type": "local_bash", "parent_task_id": "a1",
+                      "description": "grep -r error", "is_backgrounded": False})
+        task = panel.tasks["a1"]
+        self.assertEqual((task.description, task.activity, task.tool_uses), ("Check logs", "Running grep", 3))
+        self.assertEqual(panel.running_count, 2)
+        note = panel.handle({"subtype": "task_notification", "task_id": "a1", "status": "completed", "summary": "3 errors found"})
+        self.assertEqual(note, "Background agent completed: 3 errors found")
+        self.assertIsNone(panel.handle({"subtype": "task_notification", "task_id": "b1", "status": "completed"}))  # child: no chat note
+        self.assertEqual(panel.running_count, 0)
+        panel.clear_finished()
+        self.assertFalse(panel.tasks)
+
+    def test_stopped_task_and_snapshot(self):
+        from atrium.tasks import TasksPanel
+
+        panel = TasksPanel()
+        panel.handle({"subtype": "background_tasks_changed", "tasks": [{"task_id": "s1", "task_type": "local_bash", "description": "loop"}]})
+        self.assertEqual(panel.running_count, 1)
+        panel.handle({"subtype": "task_updated", "task_id": "s1", "patch": {"status": "killed", "end_time": 1797081859040}})
+        self.assertEqual(panel.tasks["s1"].status, "killed")
+        self.assertEqual(panel.running_count, 0)

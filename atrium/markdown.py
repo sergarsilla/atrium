@@ -149,6 +149,9 @@ def code_block(code: str, language: str = "", max_lines: int | None = None, wrap
     else:
         body = Gtk.ScrolledWindow(child=view, propagate_natural_height=True)
         body.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        # A real scrollbar below the code, only when it overflows: the default overlay
+        # scrollbar appears on hover right on top of the last line.
+        body.set_overlay_scrolling(False)
 
     header = Gtk.Box(spacing=6, margin_start=12, margin_end=4, margin_top=2, margin_bottom=2)
     name = Gtk.Label(label=language, xalign=0, hexpand=True)
@@ -167,12 +170,22 @@ def code_block(code: str, language: str = "", max_lines: int | None = None, wrap
 
         toggle.connect("clicked", flip)
         header.append(toggle)
-    copy = icon_button("edit-copy-symbolic", "Copy")
+    copy = Gtk.Button(tooltip_text="Copy code")
+    copy.add_css_class("flat")
+    copy.add_css_class("code-copy")
+    copy_box = Gtk.Box(spacing=6)
+    copy_icon = Gtk.Image.new_from_icon_name("edit-copy-symbolic")
+    copy_label = Gtk.Label(label="Copy")
+    copy_box.append(copy_icon)
+    copy_box.append(copy_label)
+    copy.set_child(copy_box)
+    copy.update_property([Gtk.AccessibleProperty.LABEL], ["Copy code"])
 
     def do_copy(button):
         button.get_clipboard().set(code)
-        button.set_icon_name("object-select-symbolic")
-        GLib.timeout_add(1200, lambda: button.set_icon_name("edit-copy-symbolic") or False)
+        copy_icon.set_from_icon_name("object-select-symbolic")
+        copy_label.set_label("Copied")
+        GLib.timeout_add(1400, lambda: (copy_icon.set_from_icon_name("edit-copy-symbolic"), copy_label.set_label("Copy")) and False)
 
     copy.connect("clicked", do_copy)
     header.append(copy)

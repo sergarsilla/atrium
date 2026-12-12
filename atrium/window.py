@@ -15,6 +15,36 @@ from .sessions import find_transcript
 from .sidebar import Sidebar, display_path
 
 REFRESH_SECONDS = 3
+SIDEBAR_MIN = 220
+SIDEBAR_MAX = 560
+
+
+class ResizableSplit(Gtk.Paned):
+    """Sidebar + content with a draggable edge (Adw.OverlaySplitView cannot be resized by hand)."""
+
+    show_sidebar = GObject.Property(type=bool, default=True)
+
+    def __init__(self, sidebar: Gtk.Widget, content: Gtk.Widget, show: bool, width: int):
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, start_child=sidebar, end_child=content)
+        self.set_resize_start_child(False)
+        self.set_shrink_start_child(False)
+        self.set_shrink_end_child(False)
+        sidebar.set_size_request(SIDEBAR_MIN, -1)
+        self.set_position(max(SIDEBAR_MIN, min(SIDEBAR_MAX, width)))
+        self.connect("notify::position", self._clamp)
+        self.connect("notify::show-sidebar", lambda *_: sidebar.set_visible(self.show_sidebar))
+        self.show_sidebar = show
+        sidebar.set_visible(show)
+
+    def _clamp(self, *_):
+        if self.get_position() > SIDEBAR_MAX:
+            self.set_position(SIDEBAR_MAX)
+
+    def get_show_sidebar(self) -> bool:
+        return self.show_sidebar
+
+    def set_show_sidebar(self, show: bool) -> None:
+        self.show_sidebar = show
 
 
 class Window(Adw.ApplicationWindow):
@@ -119,13 +149,8 @@ class Window(Adw.ApplicationWindow):
         content_view.add_top_bar(self.tab_bar)
         content_view.set_top_bar_style(Adw.ToolbarStyle.RAISED)
 
-        self.split = Adw.OverlaySplitView(sidebar=side_view, content=content_view, show_sidebar=self.state["sidebar"])
-        self.split.set_min_sidebar_width(260)
-        self.split.set_max_sidebar_width(380)
+        self.split = ResizableSplit(side_view, content_view, self.state["sidebar"], self.state["sidebar_width"])
         self.split.bind_property("show-sidebar", toggle, "active", GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
-        breakpoint = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
-        breakpoint.add_setter(self.split, "collapsed", True)
-        self.add_breakpoint(breakpoint)
 
         self.set_content(self.split)
         self._update_empty()
@@ -620,6 +645,8 @@ class Window(Adw.ApplicationWindow):
         if not self.is_maximized():
             self.state["width"], self.state["height"] = self.get_default_size()
         self.state["sidebar"] = self.split.get_show_sidebar()
+        if self.split.get_show_sidebar():
+            self.state["sidebar_width"] = self.split.get_position()
         self._save_tabs()
 
     # ---- refresh --------------------------------------------------------

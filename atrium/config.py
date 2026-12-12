@@ -35,6 +35,7 @@ DEFAULT_STATE = {
     "height": 820,
     "maximized": False,
     "sidebar": True,
+    "sidebar_width": 300,
     "tabs": [],
     "active": None,
     "expanded": [],

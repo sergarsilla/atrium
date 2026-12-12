@@ -30,6 +30,8 @@ class SessionTab(Gtk.Box):
         self.view_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self.view_slot, vexpand=True)
         self.paned.set_resize_start_child(True)
+        # Never squeeze either side below its minimum height (GTK warns and clips otherwise).
+        self.paned.set_shrink_start_child(False)
         self.paned.set_shrink_end_child(False)
         self.append(self.paned)
         self._build(view if view in VIEWS else "chat", session_id, cwd, title, mode, source_id)

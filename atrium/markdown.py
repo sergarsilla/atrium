@@ -221,7 +221,7 @@ def table_widget(rows: list[list[str]], header_rows: int) -> Gtk.Widget:
 
 
 def render(text: str) -> Gtk.Widget:
-    """A reply as one selectable document (see mdview)."""
-    from .mdview import DocumentView
+    """A reply as selectable text with code and table widgets between (see mdview)."""
+    from .mdview import Document
 
-    return DocumentView(text)
+    return Document(text)

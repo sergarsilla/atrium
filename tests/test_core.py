@@ -261,24 +261,38 @@ def _children(box):
 
 
 class DocumentSelectionTests(unittest.TestCase):
-    """A reply is one text buffer, so selection, Ctrl+A and Ctrl+C span all of it."""
+    """Prose is one text buffer per stretch, so selection, Ctrl+A and Ctrl+C span it;
+    code blocks and tables are widgets between those stretches."""
 
-    def test_reply_is_one_selectable_document(self):
-        from atrium.mdview import DocumentView
+    def test_prose_is_one_selectable_document(self):
+        from atrium.mdview import Document
 
-        view = DocumentView("First **bold** paragraph.\n\n- item one\n- item `two`\n\n1. numbered\n\n"
-                            "[web](https://example.com) [local](file:///etc/passwd)\n\n```python\nprint('x')\n```\n")
-        buffer = view.get_buffer()
+        doc = Document("First **bold** paragraph.\n\n- item one\n  - nested item\n- item `two`\n\n"
+                       "[web](https://example.com) [local](file:///etc/passwd)\n")
+        views = doc.documents()
+        self.assertEqual(len(views), 1)
+        buffer = views[0].get_buffer()
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
-        for part in ("First bold paragraph.", "item one", "item two", "numbered", "print('x')"):
+        for part in ("First bold paragraph.", "item one", "nested item", "item two"):
             self.assertIn(part, text)
-        self.assertEqual(list(view._links.values()), ["https://example.com"])
-        code = buffer.get_start_iter().forward_search("print", 0, None)[0]
-        self.assertTrue(any(t.get_property("foreground-set") for t in code.get_tags()))
+        self.assertEqual(list(views[0]._links.values()), ["https://example.com"])
+
+    def test_code_in_a_list_is_an_indented_block_and_numbering_continues(self):
+        from atrium.mdview import Document, LIST_STEP
+
+        doc = Document("1. Push it:\n   ```\n   git push\n   ```\n2. Then ask.\n")
+        parts = []
+        child = doc.get_first_child()
+        while child:
+            parts.append(child)
+            child = child.get_next_sibling()
+        self.assertEqual([type(p).__name__ for p in parts], ["DocumentView", "Box", "DocumentView"])
+        self.assertEqual(parts[1].get_margin_start(), LIST_STEP)
+        after = parts[2].get_buffer()
+        self.assertTrue(after.get_text(after.get_start_iter(), after.get_end_iter(), False).startswith("2. Then ask."))
 
     def test_markup_in_replies_stays_text(self):
-        from atrium.mdview import DocumentView
+        from atrium.mdview import Document
 
-        view = DocumentView('<span foreground="red">x</span> & <b>y</b>')
-        buffer = view.get_buffer()
+        buffer = Document('<span foreground="red">x</span> & <b>y</b>').documents()[0].get_buffer()
         self.assertIn("<b>y</b>", buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False))

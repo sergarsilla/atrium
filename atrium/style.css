@@ -187,4 +187,3 @@ button.tasks-toggle { padding: 2px 4px; min-height: 0; }
 button.code-copy { padding: 2px 10px; min-height: 26px; font-size: 0.88em; }
 textview.md-document, textview.md-document > text { background: transparent; }
 .assistant-text textview.md-document { font-family: var(--reading-font); font-size: 1.06em; }
-textview.md-document button.code-copy { margin: 0; padding: 0 8px; min-height: 22px; }

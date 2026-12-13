@@ -19,6 +19,7 @@ SHORTCUTS = (
         ("Toggle sidebar", "F9"),
         ("Switch chat / terminal view", "<Control><Shift>e"),
         ("Shell in the session's folder", "<Control>grave"),
+        ("Restart Claude Code (reload MCP, plugins, Chrome)", "<Control><Shift>r"),
     )),
     ("Chat", (
         ("Send", "Return"),
@@ -77,6 +78,12 @@ class PreferencesDialog(Adw.PreferencesDialog):
         path_row.set_show_apply_button(True)
         path_row.connect("apply", lambda row: self._set("claude_path", row.get_text().strip()))
         sessions.add(path_row)
+        chrome_keys = ["auto", "on", "off"]
+        chrome = Adw.ComboRow(title="Claude in Chrome", subtitle="Auto follows Claude Code's own default. Applies on the next start or restart.",
+                              model=Gtk.StringList.new(["Auto", "On", "Off"]))
+        chrome.set_selected(chrome_keys.index(settings["chrome"]) if settings["chrome"] in chrome_keys else 0)
+        chrome.connect("notify::selected", lambda row, _p: self._set("chrome", chrome_keys[row.get_selected()]))
+        sessions.add(chrome)
         args_row = Adw.EntryRow(title="Extra arguments for every session", text=settings["extra_args"])
         args_row.set_show_apply_button(True)
         args_row.connect("apply", lambda row: self._set("extra_args", row.get_text().strip()))

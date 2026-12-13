@@ -18,7 +18,7 @@ from .tasks import TasksPanel
 from .project_start import ProjectStart
 from .sessions import find_transcript
 from .transcript import load_history
-from .trust import is_trusted, project_config
+from .trust import chrome_default, is_trusted, project_config
 from .widgets import (
     Divider,
     MarkdownBlock,
@@ -247,6 +247,7 @@ class ChatView(Gtk.Box):
         except ValueError:
             self._show_banner("The extra arguments in Preferences have unbalanced quotes.", "Retry")
             return
+        extra += self._chrome_args(extra)
         self.agent = ClaudeAgent(claude, self.cwd, self.app.environment.envv(), self._session_args(), extra)
         self.agent.connect("ready", self._on_ready)
         self.agent.connect("event", self._on_event)
@@ -305,6 +306,23 @@ class ChatView(Gtk.Box):
         self.prompt_slot.append(card)
         self.composer.set_visible(False)
 
+    def _chrome_args(self, extra: list[str]) -> list[str]:
+        """In stream-json mode the CLI ignores 'Claude in Chrome by default', so pass it explicitly."""
+        if "--chrome" in extra or "--no-chrome" in extra:
+            return []
+        choice = self.app.settings["chrome"]
+        wanted = chrome_default(self.app.environment.env) if choice == "auto" else choice == "on"
+        return ["--chrome"] if wanted else []
+
+    def restart_process(self) -> None:
+        """Stop Claude Code and resume the same conversation: reloads MCP servers, plugins,
+        Chrome and settings."""
+        if not self.running or not self.agent:
+            self.restart()
+            return
+        self._restart_pending = True
+        self.agent.stop()
+
     def restart(self) -> None:
         if self.running:
             return
@@ -345,6 +363,11 @@ class ChatView(Gtk.Box):
         self._set_busy(False)
         self._prompt_queue.clear()
         self._clear_prompt()
+        if getattr(self, "_restart_pending", False):
+            self._restart_pending = False
+            self._append(Divider("Claude Code restarted"))
+            self.restart()
+            return
         if code != 0:
             self.feed.append(Notice(f"Claude Code stopped (exit code {code}).", "error", stderr.strip() or None))
         self._show_banner("Claude Code is not running", "Resume")
@@ -773,6 +796,8 @@ class ChatView(Gtk.Box):
             self.emit("request", "close-tab", "")
         elif name == "remote-control":
             self.toggle_remote_control()
+        elif name == "restart":
+            self.emit("request", "restart-claude", "")
 
     def toggle_remote_control(self) -> None:
         if not self.agent or not self.running:

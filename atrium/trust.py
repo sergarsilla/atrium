@@ -41,6 +41,11 @@ def is_trusted(folder: str, env: dict[str, str], approved: list[str]) -> bool:
     return False
 
 
+def chrome_default(env: dict[str, str]) -> bool:
+    """Claude Code's own 'Claude in Chrome by default' setting."""
+    return bool(_claude_state(env).get("claudeInChromeDefaultEnabled"))
+
+
 def project_config(folder: str) -> list[str]:
     """Project files that can change what Claude Code runs in this folder."""
     return [name for name in PROJECT_FILES if os.path.exists(os.path.join(folder, name))]

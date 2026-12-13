@@ -69,7 +69,7 @@ BUILTINS: dict[str, tuple[tuple[str, ...], str]] = {
     "remote-control": (("rc",), "Make this session available from claude.ai"),
     "remote-env": ((), "Choose the default cloud environment"),
     "rename": ((), "Rename this session"),
-    "restart": (("update",), "Restart Claude Code to apply an update"),
+    "restart": (("update",), "Restart Claude Code for this session (reloads MCP, plugins, settings)"),
     "resume": (("continue",), "Resume another conversation"),
     "rewind": (("checkpoint", "undo"), "Rewind the conversation and/or code"),
     "sandbox": ((), "Toggle sandbox mode"),
@@ -103,7 +103,7 @@ ATRIUM = {
 }
 
 # Commands the chat handles itself instead of sending them to the CLI.
-NATIVE = {"clear", "remote-control", "terminal", "exit"}
+NATIVE = {"clear", "remote-control", "terminal", "exit", "restart"}
 
 _ALIASES = {alias: name for name, (aliases, _d) in BUILTINS.items() for alias in aliases}
 

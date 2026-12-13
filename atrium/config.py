@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "sound_attention": "message",
     "scrollback": 20000,
     "default_view": "chat",
+    "chrome": "auto",
 }
 
 DEFAULT_STATE = {

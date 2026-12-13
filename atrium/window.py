@@ -119,6 +119,10 @@ class Window(Adw.ApplicationWindow):
         folder_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open Project Folder")
         folder_button.set_action_name("win.open-project-folder")
         content_header.pack_end(folder_button)
+        self.restart_button = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Restart Claude Code (Ctrl+Shift+R): reloads MCP, plugins, Chrome and settings")
+        self.restart_button.update_property([Gtk.AccessibleProperty.LABEL], ["Restart Claude Code"])
+        self.restart_button.set_action_name("win.restart-claude")
+        content_header.pack_end(self.restart_button)
         self.shell_button = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic", tooltip_text="Shell in this folder (Ctrl+`)")
         self.shell_button.update_property([Gtk.AccessibleProperty.LABEL], ["Shell in this folder"])
         self.shell_button.connect("toggled", self._on_shell_toggled)
@@ -173,6 +177,7 @@ class Window(Adw.ApplicationWindow):
             "open-project-folder": lambda *_: self._open_folder(self._current_cwd()),
             "toggle-view": lambda *_: self._with_page(lambda p: self.switch_view(p)),
             "toggle-shell": lambda *_: self._with_page(lambda p: p.toggle_shell()),
+            "restart-claude": lambda *_: self._with_page(self.restart_claude),
         }
         for name, callback in simple.items():
             action = Gio.SimpleAction.new(name, None)
@@ -207,6 +212,7 @@ class Window(Adw.ApplicationWindow):
         second.append("Close Other Tabs", "tab.close-others")
         second.append("Close Tabs to the Right", "tab.close-right")
         second.append("Reopen Closed Tab", "win.reopen-closed")
+        second.append("Restart Claude Code", "tab.restart")
         menu.append_section(None, second)
         third = Gio.Menu()
         third.append("Close Tab", "tab.close")
@@ -225,6 +231,7 @@ class Window(Adw.ApplicationWindow):
         pin = act("pin", lambda t: self.tab_view.set_page_pinned(t, True))
         unpin = act("unpin", lambda t: self.tab_view.set_page_pinned(t, False))
         act("close", lambda t: self.tab_view.close_page(t))
+        act("restart", lambda t: self.restart_claude(t.get_child()))
         act("close-others", lambda t: self.tab_view.close_other_pages(t))
         act("close-right", lambda t: self.tab_view.close_pages_after(t))
         self.insert_action_group("tab", group)
@@ -439,12 +446,25 @@ class Window(Adw.ApplicationWindow):
             self.new_session(page.cwd)
         elif what == "open-session":
             self.open_session(arg)
+        elif what == "restart-claude":
+            self.restart_claude(page)
         elif what == "close-tab":
             tab = self.pages.get(page.session_id)
             if tab:
                 self.tab_view.close_page(tab)
         elif what == "terminal":
             self.switch_view(page, arg)
+
+    def restart_claude(self, page: SessionTab) -> None:
+        if not page.needs_confirm:
+            page.restart_claude()
+            return
+        self._confirm(
+            "Restart Claude Code?",
+            "Claude is still working or waiting for you in this tab. Restarting stops the turn; the conversation is resumed.",
+            "Restart",
+            page.restart_claude,
+        )
 
     def switch_view(self, page: SessionTab, initial_input: str = "") -> None:
         if not page.needs_confirm:
@@ -518,6 +538,7 @@ class Window(Adw.ApplicationWindow):
             self._syncing_chrome = False
             self.view_switch.set_visible(True)
             self.shell_button.set_visible(True)
+            self.restart_button.set_visible(True)
             self.content_title.set_subtitle(display_path(page.cwd))
             self.set_title(f"{page.title} — Atrium")
         else:
@@ -525,6 +546,7 @@ class Window(Adw.ApplicationWindow):
             self.content_title.set_subtitle("")
             self.view_switch.set_visible(False)
             self.shell_button.set_visible(False)
+            self.restart_button.set_visible(False)
             self.set_title("Atrium")
         status = {}
         for sid, page_tab in self.pages.items():

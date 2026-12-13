@@ -177,6 +177,11 @@ class TerminalView(Gtk.Box):
 
     def _on_child_exited(self, _terminal, status):
         self.running = False
+        if getattr(self, "_restart_pending", False):
+            self._restart_pending = False
+            self.busy = False
+            self.restart()
+            return
         self.busy = False
         self.pid = None
         code = os.waitstatus_to_exitcode(status) if status > 0 else status
@@ -206,6 +211,13 @@ class TerminalView(Gtk.Box):
 
     def set_title(self, title: str) -> None:
         pass  # the terminal title comes from Claude Code itself
+
+    def restart_process(self) -> None:
+        if not self.running:
+            self.restart()
+            return
+        self._restart_pending = True
+        self.terminate()
 
     def terminate(self) -> None:
         if self.pid:

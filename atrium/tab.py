@@ -92,6 +92,9 @@ class SessionTab(Gtk.Box):
     def start(self) -> None:
         self.view.start()
 
+    def restart_claude(self) -> None:
+        self.view.restart_process()
+
     def terminate(self) -> None:
         self.view.terminate()
         if self.shell:

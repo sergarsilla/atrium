@@ -258,3 +258,27 @@ def _children(box):
     while child:
         yield child
         child = child.get_next_sibling()
+
+
+class DocumentSelectionTests(unittest.TestCase):
+    """A reply is one text buffer, so selection, Ctrl+A and Ctrl+C span all of it."""
+
+    def test_reply_is_one_selectable_document(self):
+        from atrium.mdview import DocumentView
+
+        view = DocumentView("First **bold** paragraph.\n\n- item one\n- item `two`\n\n1. numbered\n\n"
+                            "[web](https://example.com) [local](file:///etc/passwd)\n\n```python\nprint('x')\n```\n")
+        buffer = view.get_buffer()
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+        for part in ("First bold paragraph.", "item one", "item two", "numbered", "print('x')"):
+            self.assertIn(part, text)
+        self.assertEqual(list(view._links.values()), ["https://example.com"])
+        code = buffer.get_start_iter().forward_search("print", 0, None)[0]
+        self.assertTrue(any(t.get_property("foreground-set") for t in code.get_tags()))
+
+    def test_markup_in_replies_stays_text(self):
+        from atrium.mdview import DocumentView
+
+        view = DocumentView('<span foreground="red">x</span> & <b>y</b>')
+        buffer = view.get_buffer()
+        self.assertIn("<b>y</b>", buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False))

@@ -134,11 +134,11 @@ class MarkdownBlock(Gtk.Box):
         return GLib.SOURCE_REMOVE
 
     def _render(self) -> None:
-        new = markdown.render(self.text)
-        if self._child:
-            self.remove(self._child)
-        self._child = new
-        super().append(new)
+        if self._child is not None and hasattr(self._child, "set_markdown"):
+            self._child.set_markdown(self.text)  # update in place while streaming
+            return
+        self._child = markdown.render(self.text)
+        super().append(self._child)
 
 
 class ThinkingBlock(Gtk.Box):

@@ -8,7 +8,7 @@ import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
-from . import markdown, sounds
+from . import markdown, mdview, sounds
 from .home import HomePage
 from .tab import SessionTab
 from .sessions import find_transcript
@@ -68,7 +68,7 @@ class Window(Adw.ApplicationWindow):
         self._install_actions()
         self.connect("close-request", self._on_close_request)
         self.connect("notify::is-active", self._on_active_changed)
-        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: (self.apply_appearance(), markdown.refresh_schemes()))
+        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: (self.apply_appearance(), markdown.refresh_schemes(), mdview.refresh_all()))
 
         self.refresh()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self._tick)

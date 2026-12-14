@@ -60,6 +60,17 @@ class DocumentView(Gtk.TextView):
         # Bullet widths depend on the final font, known once the view is styled.
         self.connect("map", lambda *_: self._apply_hangs())
 
+    def reset(self) -> "DocumentView":
+        """Empty the buffer for reuse. A reused view keeps its laid-out size, while a new one
+        starts from a much smaller estimate (that made streaming replies jump)."""
+        buffer = self.get_buffer()
+        buffer.set_text("")
+        table = buffer.get_tag_table()
+        for tag in self._links:
+            table.remove(tag)
+        self._links.clear()
+        return self
+
     def insert(self, text: str, *tags) -> None:
         buffer = self.get_buffer()
         buffer.insert_with_tags(buffer.get_end_iter(), text, *[t for t in tags if t is not None])
@@ -149,8 +160,9 @@ class Document(Gtk.Box):
         while child:
             old.append(child)
             child = child.get_next_sibling()
+        reusable = [w for w in old if isinstance(w, DocumentView)]
         try:
-            _Writer(self).write(markdown._parser.parse(self.text))
+            _Writer(self, reusable).write(markdown._parser.parse(self.text))
         except Exception:  # a renderer bug must never lose the reply text
             child = old[-1].get_next_sibling() if old else self.get_first_child()
             while child:
@@ -161,7 +173,8 @@ class Document(Gtk.Box):
             view.insert(self.text)
             self.append(view)
         for widget in old:
-            self.remove(widget)
+            if widget not in reused_views(self):
+                self.remove(widget)
 
     def documents(self) -> list[DocumentView]:
         out = []
@@ -173,9 +186,15 @@ class Document(Gtk.Box):
         return out
 
 
+def reused_views(box: Document) -> set:
+    return getattr(box, "_reused", set())
+
+
 class _Writer:
-    def __init__(self, box: Document):
+    def __init__(self, box: Document, reusable: list | None = None):
         self.box = box
+        self.reusable = list(reusable or [])
+        box._reused = set()
         self.current: DocumentView | None = None
         self.lists: list[list] = []  # [ordered, next number]
         self.quote = 0
@@ -185,8 +204,15 @@ class _Writer:
 
     def view(self) -> DocumentView:
         if self.current is None:
-            self.current = DocumentView()
-            self.box.append(self.current)
+            if self.reusable:
+                self.current = self.reusable.pop(0).reset()
+                self.box._reused.add(self.current)
+                last = self.box.get_last_child()
+                if last is not self.current:
+                    self.box.reorder_child_after(self.current, last)
+            else:
+                self.current = DocumentView()
+                self.box.append(self.current)
         return self.current
 
     def flush(self) -> None:

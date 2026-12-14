@@ -335,7 +335,17 @@ class ChatView(Gtk.Box):
         self._cli_commands = {str(c.get("name", "")) for c in reported}
         self._remote_available = bool(info.get("remote_control_available"))
         self.composer.set_commands(commands.suggestions(reported))
-        self.composer.set_models([m for m in info.get("models", []) if isinstance(m, dict)], self._model_arg())
+        models = [m for m in info.get("models", []) if isinstance(m, dict)]
+        self.composer.set_models(models, self._model_arg())
+        if not self._model_arg() and self.agent:
+            # The configured model (user, project and local settings merged by the CLI).
+            def configured(data):
+                effective = data.get("effective") if isinstance(data, dict) else None
+                model = effective.get("model") if isinstance(effective, dict) else None
+                if isinstance(model, str) and model:
+                    self.composer.set_models(models, model)
+
+            self.agent.request("get_settings", {}, configured)
         mode = info.get("current_permission_mode")
         if mode:
             self.permission_mode = mode
@@ -487,7 +497,7 @@ class ChatView(Gtk.Box):
                 self.composer.set_mode(mode)
             model = message.get("model")
             if model and self.composer.models:
-                self.composer.set_models(self.composer.models, model)
+                self.composer.show_running_model(model)
         elif subtype == "status":
             status = message.get("status")
             if status == "compacting":

@@ -333,3 +333,24 @@ class StreamingRenderTests(unittest.TestCase):
         self.assertEqual(len(block._parts), 2)
         block.set_text(block.text)  # final: one document again
         self.assertEqual(len(block._parts), 1)
+
+
+class ModelPickerTests(unittest.TestCase):
+    CLI = [{"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"},
+           {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"},
+           {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5"}]
+
+    def test_configured_variant_is_shown_and_selected(self):
+        from atrium.composer import model_index, pick_models
+
+        models = pick_models(self.CLI, "opus[1m]")
+        self.assertEqual(models[0]["value"], "opus[1m]")
+        self.assertEqual(models[0]["displayName"], "Opus 5.5 (1M context)")
+        self.assertEqual(model_index(models, "opus[1m]"), 0)
+
+    def test_running_model_never_resolves_to_the_default_alias(self):
+        from atrium.composer import model_index
+
+        self.assertEqual(self.CLI[model_index(self.CLI, "claude-opus-5-5")]["value"], "opus")
+        self.assertEqual(self.CLI[model_index(self.CLI, "haiku")]["value"], "haiku")
+        self.assertEqual(model_index(self.CLI, None), 0)

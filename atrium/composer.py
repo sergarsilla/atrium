@@ -47,6 +47,35 @@ def project_files(root: str) -> list[str]:
     return found
 
 
+def _base(value: str) -> str:
+    return value.split("[", 1)[0]
+
+
+def pick_models(models: list[dict], current: str | None) -> list[dict]:
+    """The CLI's model list, plus the configured value when it is a variant such as
+    'opus[1m]' that the list lacks, so choosing it again keeps the variant."""
+    models = [m for m in models if isinstance(m, dict)]
+    if current and "[" in current and not any(m.get("value") == current for m in models):
+        base = next((m for m in models if m.get("value") == _base(current)), None)
+        if base:
+            suffix = current[len(_base(current)):].strip("[]")
+            label = f"{base.get('displayName') or base.get('value')} ({suffix.upper()} context)" if suffix.lower().endswith("m") else f"{base.get('displayName')} [{suffix}]"
+            models = [{**base, "value": current, "displayName": label}] + models
+    return models
+
+
+def model_index(models: list[dict], current: str | None) -> int:
+    """Exact value first, then the resolved model id, never preferring the 'default' alias."""
+    if not current:
+        return 0
+    for i, m in enumerate(models):
+        if m.get("value") == current:
+            return i
+    matches = [i for i, m in enumerate(models) if m.get("resolvedModel") == current or m.get("value") == _base(current)]
+    preferred = [i for i in matches if models[i].get("value") != "default"]
+    return (preferred or matches or [0])[0]
+
+
 class Attachment(GObject.Object):
     def __init__(self, texture: Gdk.Texture, png: bytes):
         super().__init__()
@@ -214,13 +243,19 @@ class Composer(Gtk.Box):
         self.commands = sorted(commands, key=lambda c: c.get("name", ""))
 
     def set_models(self, models: list[dict], current: str | None) -> None:
-        self.models = models
+        self.models = pick_models(models, current)
         self._syncing = True
-        self.model_list.splice(0, self.model_list.get_n_items(), [m.get("displayName") or m.get("value", "") for m in models] or ["Model"])
-        index = next((i for i, m in enumerate(models) if current and current in (m.get("value"), m.get("resolvedModel"))), 0)
-        self.model_drop.set_selected(index)
-        self.model_drop.set_sensitive(bool(models))
+        self.model_list.splice(0, self.model_list.get_n_items(), [m.get("displayName") or m.get("value", "") for m in self.models] or ["Model"])
+        self.model_drop.set_selected(model_index(self.models, current))
+        self.model_drop.set_sensitive(bool(self.models))
         self._syncing = False
+
+    def show_running_model(self, resolved: str) -> None:
+        """The CLI names the model it actually runs; keep the selection unless it disagrees."""
+        index = self.model_drop.get_selected()
+        if 0 <= index < len(self.models) and self.models[index].get("resolvedModel") == resolved:
+            return
+        self.set_models(self.models, resolved)
 
     def set_mode(self, mode: str) -> None:
         index = next((i for i, (value, _) in enumerate(PERMISSION_MODES) if value == mode), None)

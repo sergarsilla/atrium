@@ -113,7 +113,16 @@ def icon_button(icon: str, tooltip: str) -> Gtk.Button:
     return button
 
 
-def code_block(code: str, language: str = "", max_lines: int | None = None) -> Gtk.Widget:
+SHELL_LANGUAGES = {"", "sh", "bash", "zsh", "shell", "console", "fish"}
+
+
+def shell_command(code: str) -> str:
+    """The command a block asks the user to run; Claude prefixes those with '! '."""
+    lines = code.rstrip("\n").split("\n")
+    return "\n".join(line[2:] if line.startswith("! ") else line for line in lines)
+
+
+def code_block(code: str, language: str = "", max_lines: int | None = None, runnable: bool = False) -> Gtk.Widget:
     """Highlighted code. Long blocks show their first lines with a toggle, never a nested scroller."""
     code = code.rstrip("\n")
     lines = code.split("\n")
@@ -181,6 +190,17 @@ def code_block(code: str, language: str = "", max_lines: int | None = None) -> G
         GLib.timeout_add(1400, lambda: (copy_icon.set_from_icon_name("edit-copy-symbolic"), copy_label.set_label("Copy")) and False)
 
     copy.connect("clicked", do_copy)
+    if runnable and language.lower() in SHELL_LANGUAGES and code.strip():
+        run = Gtk.Button(tooltip_text="Run in this session's shell (opens it in the session folder)")
+        run.add_css_class("flat")
+        run.add_css_class("code-copy")
+        run_box = Gtk.Box(spacing=6)
+        run_box.append(Gtk.Image.new_from_icon_name("media-playback-start-symbolic"))
+        run_box.append(Gtk.Label(label="Run"))
+        run.set_child(run_box)
+        run.update_property([Gtk.AccessibleProperty.LABEL], ["Run in shell"])
+        run.connect("clicked", lambda b: b.activate_action("win.run-in-shell", GLib.Variant.new_string(shell_command(code))))
+        header.append(run)
     header.append(copy)
 
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

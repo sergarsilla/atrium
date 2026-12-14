@@ -38,6 +38,7 @@ from .widgets import (
 log = logging.getLogger(__name__)
 
 HISTORY_BATCH = 30
+HEIGHT_FLOOR_RELEASE_MS = 1500  # after a turn, once GTK has laid out the final reply
 STICK_THRESHOLD = 80
 PROMPT_NOISE = ("<command-", "<local-command", "<system-reminder", "<bash-", "<task-notification", "Caveat:")
 
@@ -92,6 +93,7 @@ class ChatView(Gtk.Box):
         self.remote_url: str | None = None
         self._stick = True
         self._pin_pending = False
+        self._height_floor = 0
         self._tick_source = 0
         self._turn_texts: list[MarkdownBlock] = []
 
@@ -841,6 +843,8 @@ class ChatView(Gtk.Box):
         self.composer.set_busy(busy)
         self.status.set_visible(busy)
         if busy:
+            self._height_floor = max(self._height_floor, self.feed.get_height())
+            self.feed.set_size_request(-1, self._height_floor)
             self._turn_started = time.monotonic()
             self._tick()
             if not self._tick_source:
@@ -848,7 +852,15 @@ class ChatView(Gtk.Box):
         elif self._tick_source:
             GLib.source_remove(self._tick_source)
             self._tick_source = 0
+        if not busy and self._height_floor:
+            GLib.timeout_add(HEIGHT_FLOOR_RELEASE_MS, self._release_height_floor)
         self.emit("changed")
+
+    def _release_height_floor(self) -> bool:
+        if not self.busy:
+            self._height_floor = 0
+            self.feed.set_size_request(-1, -1)
+        return GLib.SOURCE_REMOVE
 
     def _tick(self) -> bool:
         if not self.busy:
@@ -932,6 +944,14 @@ class ChatView(Gtk.Box):
         self._stick = adjustment.get_value() >= bottom - STICK_THRESHOLD
 
     def _on_content_grew(self, adjustment, _pspec) -> None:
+        if self.busy:
+            # Fresh text views report a provisional, much smaller height until GTK lays
+            # them out, so a streaming reply briefly "shrinks" and the scroll jumps back.
+            # While Claude writes, the feed may grow but never shrink.
+            height = self.feed.get_height()
+            if height > self._height_floor:
+                self._height_floor = height
+                self.feed.set_size_request(-1, height)
         # Size and content changes arrive in separate steps of one layout pass; scroll
         # once it has settled, or the bottom is computed from a stale page size.
         if self._stick and not self._pin_pending:

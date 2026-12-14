@@ -24,6 +24,7 @@ class ShellPanel(Gtk.Box):
         self.cwd = cwd
         self.pid: int | None = None
         self._on_exit = on_exit
+        self._pending: list[str] = []  # commands sent before the shell finished starting
 
         bar = Gtk.Box(spacing=8, margin_start=10, margin_end=4, margin_top=2, margin_bottom=2)
         title = Gtk.Label(label="Shell", xalign=0)
@@ -93,6 +94,21 @@ class ShellPanel(Gtk.Box):
             self.terminal.feed(f"Could not start the shell: {error.message}\r\n".encode())
             return
         self.pid = pid
+        if self._pending:
+            commands, self._pending = self._pending, []
+            # Give the shell a moment to draw its prompt before typing into it.
+            GLib.timeout_add(400, lambda: [self.run(c) for c in commands] and False)
+
+    def run(self, command: str) -> None:
+        if not self.pid:
+            self._pending.append(command)
+            return
+        if hasattr(self.terminal, "paste_text"):
+            self.terminal.paste_text(command)
+        else:
+            self.terminal.feed_child(command.encode())
+        self.terminal.feed_child(b"\r")
+        self.terminal.grab_focus()
 
     def _on_exited(self, *_):
         # Ctrl+D or `exit` closes the panel; the next open starts a fresh shell.

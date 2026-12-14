@@ -121,6 +121,16 @@ class DocumentView(Gtk.TextView):
         self.set_cursor_from_name("pointer" if self._link_at(x, y) else "text")
 
 
+def split_blocks(text: str) -> list[str]:
+    """Top-level Markdown blocks (paragraph, list, code block, table...) as source slices."""
+    lines = text.splitlines(keepends=True)
+    starts = sorted({t.map[0] for t in markdown._parser.parse(text) if t.level == 0 and t.map and t.nesting >= 0})
+    if not starts:
+        return [text]
+    starts[0] = 0
+    return ["".join(lines[a:b]) for a, b in zip(starts, starts[1:] + [len(lines)])]
+
+
 class Document(Gtk.Box):
     """A whole reply: prose documents with code blocks and tables between them."""
 
@@ -132,16 +142,26 @@ class Document(Gtk.Box):
 
     def set_markdown(self, text: str) -> None:
         self.text = text or ""
-        while child := self.get_first_child():
-            self.remove(child)
+        # Build the new content before dropping the old one: removing first collapses the
+        # height for a frame and the chat scroll jumps back.
+        old = []
+        child = self.get_first_child()
+        while child:
+            old.append(child)
+            child = child.get_next_sibling()
         try:
             _Writer(self).write(markdown._parser.parse(self.text))
         except Exception:  # a renderer bug must never lose the reply text
-            while child := self.get_first_child():
+            child = old[-1].get_next_sibling() if old else self.get_first_child()
+            while child:
+                nxt = child.get_next_sibling()
                 self.remove(child)
+                child = nxt
             view = DocumentView()
             view.insert(self.text)
             self.append(view)
+        for widget in old:
+            self.remove(widget)
 
     def documents(self) -> list[DocumentView]:
         out = []
@@ -234,7 +254,7 @@ class _Writer:
                 i += 2
             elif kind in ("fence", "code_block"):
                 language = (tok.info or "").strip().split(" ")[0]
-                self.block(markdown.code_block(tok.content, language))
+                self.block(markdown.code_block(tok.content, language, runnable=True))
             elif kind == "table_open":
                 end = next((j for j in range(i, len(tokens)) if tokens[j].type == "table_close"), len(tokens) - 1)
                 self.block(_table_from(tokens[i:end + 1]))

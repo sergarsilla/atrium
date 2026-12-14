@@ -296,3 +296,40 @@ class DocumentSelectionTests(unittest.TestCase):
 
         buffer = Document('<span foreground="red">x</span> & <b>y</b>').documents()[0].get_buffer()
         self.assertIn("<b>y</b>", buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False))
+
+class RunButtonTests(unittest.TestCase):
+    def _labels(self, widget):
+        found = []
+        child = widget.get_first_child()
+        while child:
+            if isinstance(child, Gtk.Label):
+                found.append(child.get_label())
+            found += self._labels(child)
+            child = child.get_next_sibling()
+        return found
+
+    def test_run_only_on_shell_blocks_in_replies(self):
+        self.assertIn("Run", self._labels(markdown.code_block("ls -la", "bash", runnable=True)))
+        self.assertIn("Run", self._labels(markdown.code_block("! git push", "", runnable=True)))
+        self.assertNotIn("Run", self._labels(markdown.code_block("print(1)", "python", runnable=True)))
+        self.assertNotIn("Run", self._labels(markdown.code_block("ls -la", "bash")))  # tool cards and outputs
+
+    def test_claude_bang_prefix_is_removed(self):
+        self.assertEqual(markdown.shell_command("! cd ~/x && git push\n! ls\n"), "cd ~/x && git push\nls")
+        self.assertEqual(markdown.shell_command("echo '! keep'"), "echo '! keep'")
+
+
+class StreamingRenderTests(unittest.TestCase):
+    def test_finished_blocks_are_not_rebuilt_while_streaming(self):
+        from atrium.widgets import MarkdownBlock
+
+        block = MarkdownBlock("")
+        block.append("First paragraph.\n\nSecond")
+        block._render()
+        first = block._parts[0][1]
+        block.append(" paragraph keeps growing.")
+        block._render()
+        self.assertIs(block._parts[0][1], first)  # the finished paragraph kept its widget
+        self.assertEqual(len(block._parts), 2)
+        block.set_text(block.text)  # final: one document again
+        self.assertEqual(len(block._parts), 1)

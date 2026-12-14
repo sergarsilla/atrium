@@ -71,6 +71,11 @@ class SessionTab(Gtk.Box):
         self.shell.focus()
         self.emit("changed")
 
+    def run_in_shell(self, command: str) -> None:
+        if not self.shell_visible:
+            self.toggle_shell()
+        self.shell.run(command)
+
     def _shell_exited(self) -> None:
         if self.shell is None:
             return

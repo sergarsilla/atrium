@@ -190,6 +190,7 @@ class Window(Adw.ApplicationWindow):
             "reveal-session": lambda sid: self._open_folder(self._session_cwd(sid)),
             "copy-session-id": lambda sid: self.get_clipboard().set(sid),
             "copy-resume-command": lambda sid: self._copy_resume(sid),
+            "run-in-shell": lambda command: self._with_page(lambda p: p.run_in_shell(command)),
             "star-session": lambda sid: self.sidebar.toggle_star(sid),
             "archive-session": lambda sid: self.sidebar.toggle_archive(sid),
             "rename-session": lambda sid: self._rename_session(sid),

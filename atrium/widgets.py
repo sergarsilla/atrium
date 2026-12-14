@@ -105,20 +105,25 @@ class MarkdownBlock(Gtk.Box):
     """Assistant text; re-rendered at a throttled pace while it streams."""
 
     def __init__(self, text: str = ""):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("assistant-text")
         self.text = text
-        self._child: Gtk.Widget | None = None
+        self._parts: list[tuple[str, Gtk.Widget]] = []  # (source, rendered) per top-level block
+        self._streaming = False
         self._scheduled = False
         self._render()
 
     def append(self, delta: str) -> None:
         self.text += delta
+        self._streaming = True
         self._schedule()
 
     def set_text(self, text: str) -> None:
-        if text != self.text:
-            self.text = text
+        """The final text: render it as one document again, so selection spans all of it."""
+        changed = text != self.text or self._streaming
+        self.text = text
+        self._streaming = False
+        if changed:
             self._render()
 
     def _schedule(self) -> None:
@@ -134,11 +139,27 @@ class MarkdownBlock(Gtk.Box):
         return GLib.SOURCE_REMOVE
 
     def _render(self) -> None:
-        if self._child is not None and hasattr(self._child, "set_markdown"):
-            self._child.set_markdown(self.text)  # update in place while streaming
-            return
-        self._child = markdown.render(self.text)
-        super().append(self._child)
+        from .mdview import split_blocks
+
+        # Streaming: one document per top-level block; finished blocks are never rebuilt.
+        # Final: a single document. New widgets go in before old ones leave (no height dip).
+        chunks = split_blocks(self.text) if self._streaming else [self.text]
+        keep = 0
+        while keep < min(len(self._parts), len(chunks) - 1) and self._parts[keep][0] == chunks[keep]:
+            keep += 1
+        for index in range(keep, len(chunks)):
+            source = chunks[index]
+            if index < len(self._parts):
+                if self._parts[index][0] != source:
+                    self._parts[index][1].set_markdown(source)
+                    self._parts[index] = (source, self._parts[index][1])
+            else:
+                widget = markdown.render(source)
+                super().append(widget)
+                self._parts.append((source, widget))
+        for _source, widget in self._parts[len(chunks):]:
+            self.remove(widget)
+        del self._parts[len(chunks):]
 
 
 class ThinkingBlock(Gtk.Box):

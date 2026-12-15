@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
     "scrollback": 20000,
     "default_view": "chat",
     "chrome": "auto",
+    "prune_screenshots": True,
 }
 
 DEFAULT_STATE = {

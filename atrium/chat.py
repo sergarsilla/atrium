@@ -16,6 +16,7 @@ from . import commands
 from .composer import Composer
 from .tasks import TasksPanel
 from .project_start import ProjectStart
+from .prune import KEEP_DEFAULT as PRUNE_KEEP, prune_screenshots
 from .sessions import find_transcript
 from .transcript import load_history
 from .trust import chrome_default, is_trusted, project_config
@@ -189,6 +190,7 @@ class ChatView(Gtk.Box):
         self.app.environment.when_ready(self._spawn)
 
     def terminate(self) -> None:
+        self._terminated = True
         if self.agent:
             self.agent.stop()
 
@@ -248,6 +250,39 @@ class ChatView(Gtk.Box):
             self._show_banner("The extra arguments in Preferences have unbalanced quotes.", "Retry")
             return
         extra += self._chrome_args(extra)
+        path = find_transcript(self.session_id, self.app.projects_root) if self.mode == "resume" else None
+        if path and self.app.settings["prune_screenshots"]:
+            self._prune_then_start(path, extra)
+            return
+        self._start_agent(extra)
+
+    def _prune_then_start(self, path, extra: list[str]) -> None:
+        """A resume rewrites the whole prompt cache anyway, so this is the free moment to shrink it."""
+        self.running = True  # blocks a second spawn while the transcript is being rewritten
+
+        def work():
+            try:
+                result = prune_screenshots(path)
+            except Exception:  # never let a pruning bug keep the session from starting
+                log.exception("pruning %s failed", path)
+                result = None
+            GLib.idle_add(done, result)
+
+        def done(result):
+            self.running = False
+            if getattr(self, "_terminated", False):
+                return GLib.SOURCE_REMOVE
+            if result and result.images:
+                self._append(Notice(f"Removed {result.images} older screenshot"
+                                    f"{'s' if result.images != 1 else ''} from the context before resuming "
+                                    f"({result.bytes_saved / 1e6:.1f} MB); the newest {PRUNE_KEEP} stay."))
+            self._start_agent(extra)
+            return GLib.SOURCE_REMOVE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_agent(self, extra: list[str]) -> None:
+        claude = self.app.environment.claude
         self.agent = ClaudeAgent(claude, self.cwd, self.app.environment.envv(), self._session_args(), extra)
         self.agent.connect("ready", self._on_ready)
         self.agent.connect("event", self._on_event)

@@ -354,3 +354,59 @@ class ModelPickerTests(unittest.TestCase):
         self.assertEqual(self.CLI[model_index(self.CLI, "claude-opus-5-5")]["value"], "opus")
         self.assertEqual(self.CLI[model_index(self.CLI, "haiku")]["value"], "haiku")
         self.assertEqual(model_index(self.CLI, None), 0)
+
+
+def image_block(data="QUJD"):
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+
+
+def screenshot_result(uid, parent, tool_id):
+    content = [{"type": "text", "text": "[computer:screenshot] captured"}, image_block()]
+    return {"type": "user", "uuid": uid, "parentUuid": parent, "toolUseResult": list(content),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": content}]}}
+
+
+class PruneScreenshotTests(unittest.TestCase):
+    def setUp(self):
+        from atrium.prune import PLACEHOLDER, prune_screenshots
+        self.prune, self.placeholder = prune_screenshots, PLACEHOLDER
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "s.jsonl"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def records(self):
+        return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def test_keeps_newest_and_user_images(self):
+        pasted = {"type": "user", "uuid": "p", "parentUuid": None,
+                  "message": {"role": "user", "content": [{"type": "text", "text": "look"}, image_block()]}}
+        records, parent = [pasted], "p"
+        for i in range(5):
+            records += [tool_use(f"a{i}", parent, f"t{i}"), screenshot_result(f"u{i}", f"a{i}", f"t{i}")]
+            parent = f"u{i}"
+        write_jsonl(self.path, records)
+        result = self.prune(self.path, keep=2)
+        self.assertEqual(result.images, 3)
+        out = self.records()
+        self.assertIn('"image"', json.dumps(out[0]))
+        images = ['"image"' in json.dumps(r) for r in out if r.get("type") == "user" and r["uuid"] != "p"]
+        self.assertEqual(images, [False, False, False, True, True])
+        first = out[2]
+        self.assertEqual(first["message"]["content"][0]["content"][1], {"type": "text", "text": self.placeholder})
+        self.assertNotIn('"image"', json.dumps(first["toolUseResult"]))
+        self.assertEqual(len(load_history(self.path)[0]), 11)
+
+    def test_nothing_to_drop_leaves_file_untouched(self):
+        write_jsonl(self.path, [tool_use("a", None, "t"), screenshot_result("u", "a", "t")])
+        before = self.path.read_bytes()
+        self.assertEqual(self.prune(self.path, keep=3).images, 0)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_unreadable_lines_survive(self):
+        write_jsonl(self.path, [tool_use("a", None, "t"), screenshot_result("u", "a", "t")])
+        with self.path.open("a") as handle:
+            handle.write('{"broken": "image"\n')
+        self.prune(self.path, keep=0)
+        self.assertTrue(self.path.read_text().endswith('{"broken": "image"\n'))

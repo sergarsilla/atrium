@@ -99,6 +99,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
         restore = Adw.SwitchRow(title="Reopen tabs on start", subtitle="Sessions resume when their tab is first shown", active=settings["restore_tabs"])
         restore.connect("notify::active", lambda row, _p: self._set("restore_tabs", row.get_active()))
         behaviour.add(restore)
+        self._switch(behaviour, "prune_screenshots", "Drop old screenshots when resuming",
+                     "Keeps the newest 3 from tools like Claude in Chrome; the rest are resent and billed on every call")
         alerts = Adw.PreferencesGroup(
             title="Notifications",
             description="These are the only sounds Atrium makes. GTK's error beeps are switched off.",

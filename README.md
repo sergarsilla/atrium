@@ -71,8 +71,17 @@ Atrium stays silent. Update later with `git pull && ./install.sh`.
 - In stream-json mode the CLI does not show its folder-trust dialog. Before the first chat in a
   folder that Claude Code does not already trust (directly or through a parent), Atrium asks
   you itself.
-- Settings and state are written atomically with mode 0600. Atrium only reads Claude Code's
-  transcripts and never writes to `~/.claude`.
+- Settings and state are written atomically with mode 0600. The only write to `~/.claude` is
+  the screenshot pruning below, which rewrites a transcript atomically, keeps its mode, and
+  gives up if the file changes meanwhile; turn it off under Preferences → Behaviour.
+
+## Usage limits
+
+Resuming a session resends the whole conversation, and every screenshot a tool took (Claude in
+Chrome, computer use) is billed again on that resume and on every later call. Before each
+resume Atrium removes tool screenshots older than the newest three from the transcript,
+leaving a one-line note in their place. A resume rebuilds the prompt cache anyway, so this
+costs nothing extra; images you attach yourself are never touched.
 
 ## Development
 

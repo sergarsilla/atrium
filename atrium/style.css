@@ -26,6 +26,7 @@
 
 /* ---- type roles ---- */
 .meta { font-family: monospace; font-size: 0.82em; color: alpha(currentColor, 0.68); }
+.meta.warning { color: var(--atrium-light); }
 .reading, .assistant-text label { font-family: var(--reading-font); }
 
 /* ---- state marks: the icon's rounded square, lit when Claude works ---- */

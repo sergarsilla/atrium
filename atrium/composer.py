@@ -76,6 +76,14 @@ def model_index(models: list[dict], current: str | None) -> int:
     return (preferred or matches or [0])[0]
 
 
+def tokens_short(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 1000:
+        return f"{round(count / 1000)}k"
+    return str(count)
+
+
 class Attachment(GObject.Object):
     def __init__(self, texture: Gdk.Texture, png: bytes):
         super().__init__()
@@ -168,6 +176,10 @@ class Composer(Gtk.Box):
         self.context_label.add_css_class("meta")
         self.context.append(self.context_bar)
         self.context.append(self.context_label)
+        self.cache_label = Gtk.Label(visible=False)
+        self.cache_label.add_css_class("meta")
+        self.context.append(self.cache_label)
+        self.context_used = 0
         bar.append(self.context)
 
         # Shown while Remote Control is on: the link, copy/open, and stop.
@@ -274,11 +286,30 @@ class Composer(Gtk.Box):
             self.context.set_visible(False)
             return
         share = min(1.0, used / total)
+        self.context_used = used
         self.context_bar.set_value(share)
-        self.context_label.set_label(f"{round(share * 100)}%")
-        self.context.set_tooltip_text(f"Context in use: {used:,} of {total:,} tokens")
+        self.context_label.set_label(f"{tokens_short(used)} · {round(share * 100)}%")
+        self.context_bar.set_tooltip_text(f"Context in use: {used:,} of {total:,} tokens. Every call rereads all of it.")
         self.context.update_property([Gtk.AccessibleProperty.LABEL], [f"Context {round(share * 100)} percent used"])
         self.context.set_visible(True)
+
+    def set_cache(self, minutes_left: int | None) -> None:
+        """Show whether the prompt cache is still warm; None means the next call rebuilds it."""
+        size = tokens_short(self.context_used) if self.context_used else "the context"
+        if minutes_left is None:
+            self.cache_label.set_label("cold")
+            self.cache_label.add_css_class("warning")
+            self.cache_label.set_tooltip_text(
+                f"Prompt cache expired or not built yet: the next message rewrites {size} at twice the input "
+                "price. Restarting or switching account now costs nothing extra.")
+        else:
+            self.cache_label.set_label(f"warm {minutes_left}m")
+            self.cache_label.remove_css_class("warning")
+            self.cache_label.set_tooltip_text(
+                f"Prompt cache warm for about {minutes_left} more minutes (each reply resets the hour). "
+                f"Restarting, switching account or model now rewrites {size} at twice the input price. "
+                "Past the plan limit, on usage credits, the cache lasts only 5 minutes.")
+        self.cache_label.set_visible(True)
 
     def focus(self) -> None:
         self.text.grab_focus()

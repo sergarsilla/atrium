@@ -38,6 +38,16 @@ from .widgets import (
 
 log = logging.getLogger(__name__)
 
+CACHE_TTL = 3600  # Claude Code's main-conversation cache lifetime on a subscription within its limits
+
+
+def cache_minutes_left(warm_at: float | None, now: float, ttl: int = CACHE_TTL) -> int | None:
+    """Minutes the prompt cache has left, or None once the next call has to rebuild it."""
+    if warm_at is None:
+        return None
+    left = ttl - (now - warm_at)
+    return max(1, int(left // 60)) if left > 0 else None
+
 HISTORY_BATCH = 30
 STICK_THRESHOLD = 80
 PROMPT_NOISE = ("<command-", "<local-command", "<system-reminder", "<bash-", "<task-notification", "Caveat:")
@@ -89,6 +99,8 @@ class ChatView(Gtk.Box):
         self._prompt = None
         self._prompt_queue: list[dict] = []
         self._limit_notice = None
+        self._cache_warm_at: float | None = None  # wall clock, so a suspended laptop still ages the cache
+        GLib.timeout_add_seconds(30, self._tick_cache)
         self._cli_commands: set[str] = set()
         self.remote_url: str | None = None
         self._stick = True
@@ -153,7 +165,7 @@ class ChatView(Gtk.Box):
         self.composer.connect("submit", self._on_submit)
         self.composer.connect("stop", lambda *_: self.interrupt())
         self.composer.connect("mode-changed", lambda _c, mode: self._set_mode(mode))
-        self.composer.connect("model-changed", lambda _c, model: self.agent and self.agent.set_model(None if model == "default" else model))
+        self.composer.connect("model-changed", lambda _c, model: self._model_changed(model))
         self.composer.connect("mcp-opened", lambda _c, popover: self._show_mcp(popover))
         self.composer.connect("remote-stop", lambda *_: self.toggle_remote_control())
         bottom.append(self.composer)
@@ -297,6 +309,8 @@ class ChatView(Gtk.Box):
         if self.mode == "fork":
             self.mode = "resume"
         self.running = True
+        self._cache_warm_at = None  # a fresh process resends the whole conversation
+        self._update_cache()
         self.banner.set_revealed(False)
         self.emit("changed")
 
@@ -512,6 +526,8 @@ class ChatView(Gtk.Box):
             if parent:
                 self._subagent_step(parent, message)
             else:
+                self._cache_warm_at = time.time()
+                self._update_cache()
                 self._render_assistant_blocks(message.get("message") or {}, message, final=True)
         elif kind == "user":
             if not parent:
@@ -714,6 +730,22 @@ class ChatView(Gtk.Box):
         self._append(self._limit_notice)
 
     # ---- meters and MCP ------------------------------------------------
+
+    def _update_cache(self) -> None:
+        self.composer.set_cache(cache_minutes_left(self._cache_warm_at, time.time()))
+
+    def _tick_cache(self) -> bool:
+        if getattr(self, "_terminated", False):
+            return GLib.SOURCE_REMOVE
+        if self.running:
+            self._update_cache()
+        return GLib.SOURCE_CONTINUE
+
+    def _model_changed(self, model: str) -> None:
+        if self.agent:
+            self.agent.set_model(None if model == "default" else model)
+        self._cache_warm_at = None  # each model has its own cache
+        self._update_cache()
 
     def _refresh_meters(self) -> None:
         """Context and plan usage, straight from the CLI's own accounting."""

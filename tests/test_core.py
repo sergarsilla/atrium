@@ -410,3 +410,16 @@ class PruneScreenshotTests(unittest.TestCase):
             handle.write('{"broken": "image"\n')
         self.prune(self.path, keep=0)
         self.assertTrue(self.path.read_text().endswith('{"broken": "image"\n'))
+
+
+class CacheIndicatorTests(unittest.TestCase):
+    def test_minutes_left(self):
+        from atrium.chat import cache_minutes_left
+        self.assertIsNone(cache_minutes_left(None, 100.0))
+        self.assertEqual(cache_minutes_left(0.0, 60.0), 59)
+        self.assertEqual(cache_minutes_left(0.0, 3599.0), 1)
+        self.assertIsNone(cache_minutes_left(0.0, 3600.0))
+
+    def test_tokens_short(self):
+        from atrium.composer import tokens_short
+        self.assertEqual([tokens_short(n) for n in (950, 412_345, 1_000_000)], ["950", "412k", "1.0M"])

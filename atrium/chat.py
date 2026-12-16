@@ -5,16 +5,19 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import re
 import shlex
 import threading
 import time
+from pathlib import Path
 
 from gi.repository import Adw, GLib, GObject, Gtk
 
 from .agent import ClaudeAgent
-from . import commands
+from . import accounts, commands
 from .composer import Composer
 from .tasks import TasksPanel
+from .taskview import TaskViewer, agent_id_from_result, find_agent_file, find_shell_output, subagents_dir
 from .project_start import ProjectStart
 from .prune import KEEP_DEFAULT as PRUNE_KEEP, prune_screenshots
 from .sessions import find_transcript
@@ -50,6 +53,9 @@ def cache_minutes_left(warm_at: float | None, now: float, ttl: int = CACHE_TTL) 
 
 HISTORY_BATCH = 30
 STICK_THRESHOLD = 80
+CONTINUE_PROMPT = "Continue where you left off."
+# The CLI's own wording when a subscription limit stops a turn, e.g. "You've hit your 5-hour limit · resets 4:50pm".
+LIMIT_TEXT = re.compile(r"^\s*You(?:'ve| have) hit your .*limit", re.IGNORECASE)
 PROMPT_NOISE = ("<command-", "<local-command", "<system-reminder", "<bash-", "<task-notification", "Caveat:")
 
 
@@ -99,6 +105,11 @@ class ChatView(Gtk.Box):
         self._prompt = None
         self._prompt_queue: list[dict] = []
         self._limit_notice = None
+        self._limit_offered = False
+        self._switch_when_idle: str | None = None
+        self._continue_after_start = False
+        active = app.settings["active_account"]
+        self.account_id = active if active in accounts.all_ids(app.settings) else accounts.MAIN
         self._cache_warm_at: float | None = None  # wall clock, so a suspended laptop still ages the cache
         GLib.timeout_add_seconds(30, self._tick_cache)
         self._cli_commands: set[str] = set()
@@ -135,7 +146,7 @@ class ChatView(Gtk.Box):
         self.dock = bottom
         self.task_panel = TasksPanel()
         self.task_panel.connect("stop", lambda _p, task_id: self.agent and self.agent.request("stop_task", {"task_id": task_id}))
-        self.task_panel.connect("output", self._task_output)
+        self.task_panel.connect("open", lambda _p, task_id: self.open_task(task_id))
         self.task_panel.connect("changed", lambda *_: self.emit("changed"))
         bottom.append(self.task_panel)
         self.todos = TodoPanel()
@@ -295,7 +306,14 @@ class ChatView(Gtk.Box):
 
     def _start_agent(self, extra: list[str]) -> None:
         claude = self.app.environment.claude
-        self.agent = ClaudeAgent(claude, self.cwd, self.app.environment.envv(), self._session_args(), extra)
+        env = accounts.environment(self.app.environment.env, self.account_id)
+        if env is None:
+            self._append(Notice(f"The token for {accounts.name_of(self.app.settings, self.account_id)} is no longer "
+                                "in the keyring, so this session uses the main account.", "warning"))
+            self.account_id = accounts.MAIN
+            env = accounts.environment(self.app.environment.env, self.account_id)
+        envv = [f"{key}={value}" for key, value in env.items()]
+        self.agent = ClaudeAgent(claude, self.cwd, envv, self._session_args(), extra)
         self.agent.connect("ready", self._on_ready)
         self.agent.connect("event", self._on_event)
         self.agent.connect("permission", self._on_permission)
@@ -313,6 +331,9 @@ class ChatView(Gtk.Box):
         self._update_cache()
         self.banner.set_revealed(False)
         self.emit("changed")
+        if self._continue_after_start:
+            self._continue_after_start = False
+            self._on_submit(None, CONTINUE_PROMPT, [])
 
     def _ask_trust(self) -> None:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -646,13 +667,73 @@ class ChatView(Gtk.Box):
         if not card:
             card = ToolCard(tool_id, name, data, self.cwd)
             self._tools[tool_id] = card
+            if name in ("Agent", "Task"):
+                card.offer_conversation(self._open_subagent_card)
         return card
 
-    def _task_output(self, _panel, task_id: str, show) -> None:
-        if self.agent and self.running:
-            self.agent.request("get_task_output", {"task_id": task_id}, show)
+    # ---- background tasks and subagents ---------------------------------
+
+    def _subagents_dir(self):
+        return subagents_dir(find_transcript(self.session_id, self.app.projects_root))
+
+    def open_task(self, task_id: str) -> None:
+        task = self.task_panel.tasks.get(task_id)
+        if not task:
+            return
+        live = lambda: self.agent is not None and self.running  # noqa: E731
+
+        def status():
+            badge = "Agent" if task.is_agent else "Shell"
+            if task.is_agent and task.subagent_type:
+                badge += f" · {task.subagent_type}"
+            return task.running and live(), f"{badge} · {task.status_line() or task.status or ''}"
+
+        def stop():
+            if live():
+                self.agent.request("stop_task", {"task_id": task_id})
+
+        if task.is_agent:
+            folder = self._subagents_dir()
+            path = folder / f"agent-{task_id}.jsonl" if folder else None
+
+            def send(text, done):
+                if not live():
+                    done(False, "Claude Code is not running.")
+                    return
+                self.agent.request("send_task_message", {"task_id": task_id, "message": text},
+                                   lambda _r: done(True), lambda error: done(False, error))
+
+            viewer = TaskViewer(task.label, "agent", self.cwd, agent_file=path, status=status, stop=stop,
+                                send=send if task.accepts_messages else None)
         else:
-            show(None)
+            def shell_file():
+                if task.output_file and os.path.isfile(task.output_file):
+                    return Path(task.output_file)
+                return find_shell_output(self.app.environment.env, self.session_id, task_id)
+
+            def output(show):
+                if live():
+                    self.agent.request("get_task_output", {"task_id": task_id}, show, lambda _e: show(None))
+                else:
+                    show(None)
+
+            viewer = TaskViewer(task.label, "shell", self.cwd, shell_file=shell_file, live_output=output,
+                                status=status, stop=stop)
+        viewer.present(self.get_root())
+
+    def _open_subagent_card(self, card) -> None:
+        """An Agent tool card: live tasks open with their controls, saved ones read-only."""
+        task = self.task_panel.by_tool_use(card.tool_id)
+        if task:
+            self.open_task(task.task_id)
+            return
+        folder = self._subagents_dir()
+        path = find_agent_file(folder, agent_id=agent_id_from_result(card.result_text)) \
+            or find_agent_file(folder, tool_use_id=card.tool_id)
+        title = str(card.data.get("description") or "Subagent")
+        kind = str(card.data.get("subagent_type") or "")
+        TaskViewer(title, "agent", self.cwd, agent_file=path,
+                   status=lambda: (False, f"Agent · {kind}" if kind else "Agent")).present(self.get_root())
 
     @property
     def running_tasks(self) -> int:
@@ -696,6 +777,11 @@ class ChatView(Gtk.Box):
         summary = " ".join(last_reply.split())[:140]
         self.emit("finished-turn", "error" if failed else "done", summary)
         self.emit("changed")
+        if not self._limit_offered and LIMIT_TEXT.match(result_text(message.get("result")) or last_reply or ""):
+            self._limit_reached(None, "usage limit")
+        if self._switch_when_idle:
+            target, self._switch_when_idle = self._switch_when_idle, None
+            self.switch_account(target)
 
     # ---- usage limits ---------------------------------------------------
 
@@ -709,12 +795,17 @@ class ChatView(Gtk.Box):
         status = info.get("status")
         notice = self._limit_notice
         if status in (None, "allowed"):
+            self.app.limits.clear(self.account_id)
+            self._limit_offered = False
             if notice is not None and notice.get_parent() is self.feed:
                 self.feed.remove(notice)
             self._limit_notice = None
             return
         name = self.LIMIT_NAMES.get(info.get("rateLimitType"), "usage limit")
         resets = info.get("resetsAt")
+        if status == "rejected":
+            self._limit_reached(resets, name)
+            return
         when = ""
         if isinstance(resets, (int, float)) and resets > 0:
             when = time.strftime(" It resets at %H:%M.", time.localtime(resets))
@@ -728,6 +819,60 @@ class ChatView(Gtk.Box):
             return
         self._limit_notice = Notice(text, "warning")
         self._append(self._limit_notice)
+
+    def _limit_reached(self, resets_at, name: str) -> None:
+        """This account is out of usage: offer, or with auto-switch take, the next account that has some."""
+        settings = self.app.settings
+        self.app.limits.hit(self.account_id, resets_at)
+        self._limit_offered = True
+        when = ""
+        if isinstance(resets_at, (int, float)) and resets_at > 0:
+            when = time.strftime(" It resets at %H:%M.", time.localtime(resets_at))
+        account = accounts.name_of(settings, self.account_id)
+        target = self.app.limits.next_after(settings, self.account_id)
+        if len(accounts.all_ids(settings)) == 1:
+            text = f"You reached your {name}.{when} Add another account in Preferences to continue on it."
+        elif target is None:
+            text = f"{account} reached its {name}.{when} Your other accounts are out of usage too."
+        elif settings["auto_switch_account"]:
+            text = f"{account} reached its {name}.{when} Continuing with {accounts.name_of(settings, target)}."
+        else:
+            text = f"{account} reached its {name}.{when}"
+        notice = self._limit_notice
+        if notice is None or notice.get_parent() is not self.feed:
+            notice = self._limit_notice = Notice(text, "warning")
+            self._append(notice)
+        else:
+            notice.label.set_label(text)
+            if self.feed.get_last_child() is not notice:
+                self.feed.remove(notice)
+                self.feed.append(notice)
+        if target is None:
+            notice.set_actions([])
+        elif settings["auto_switch_account"]:
+            notice.set_actions([])
+            self._request_switch(target)
+        else:
+            notice.set_actions([(f"Continue with {accounts.name_of(settings, target)}", lambda: self._request_switch(target))])
+
+    def _request_switch(self, account_id: str) -> None:
+        if self._limit_notice is not None:
+            self._limit_notice.set_actions([])
+        if self.busy:
+            self._switch_when_idle = account_id  # the CLI is still closing the turn; _on_result picks it up
+        else:
+            self.switch_account(account_id)
+
+    def switch_account(self, account_id: str, resume: bool = True) -> None:
+        """Restart Claude Code on another account and pick the conversation up where it stopped."""
+        settings = self.app.settings
+        self.account_id = account_id
+        settings["active_account"] = account_id  # the exhausted account would only fail for new sessions too
+        self.app.apply_settings()
+        self._limit_offered = False
+        self._append(Divider(f"Switched to {accounts.name_of(settings, account_id)}"))
+        self._continue_after_start = resume
+        self.restart_process()
 
     # ---- meters and MCP ------------------------------------------------
 
@@ -762,7 +907,8 @@ class ChatView(Gtk.Box):
 
         def usage(data):
             if isinstance(data, dict):
-                self.app.update_usage(data)
+                many = len(accounts.all_ids(self.app.settings)) > 1
+                self.app.update_usage(data, accounts.name_of(self.app.settings, self.account_id) if many else "")
 
         self.agent.request("get_context_usage", {}, context)
         self.agent.request("get_usage", {}, usage)

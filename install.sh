@@ -40,10 +40,10 @@ PY
 then
   cat >&2 <<'MSG'
 Missing dependencies: Python GObject, GTK 4, GTK >= 4.16, libadwaita >= 1.6, VTE for GTK 4, GtkSourceView 5 and markdown-it-py.
-  Arch:          sudo pacman -S --needed python-gobject gtk4 libadwaita vte4 gtksourceview5 python-markdown-it-py
-  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 gir1.2-gtksource-5 python3-markdown-it sound-theme-freedesktop
-  Fedora:        sudo dnf install python3-gobject gtk4 libadwaita vte291-gtk4 gtksourceview5 python3-markdown-it-py
-  openSUSE:      sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Vte-3_91 typelib-1_0-GtkSource-5 python3-markdown-it-py
+  Arch:          sudo pacman -S --needed python-gobject gtk4 libadwaita vte4 gtksourceview5 libsecret python-markdown-it-py
+  Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 gir1.2-gtksource-5 gir1.2-secret-1 python3-markdown-it sound-theme-freedesktop
+  Fedora:        sudo dnf install python3-gobject gtk4 libadwaita vte291-gtk4 gtksourceview5 libsecret python3-markdown-it-py
+  openSUSE:      sudo zypper install python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Vte-3_91 typelib-1_0-GtkSource-5 typelib-1_0-Secret-1 python3-markdown-it-py
 MSG
   exit 1
 fi

@@ -9,7 +9,7 @@ from importlib import resources
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import APP_ID, VERSION, config
+from . import APP_ID, VERSION, accounts, config
 from .environment import Environment
 from .preferences import PreferencesDialog, ShortcutsDialog
 from .sessions import SessionIndex, projects_dir
@@ -45,6 +45,7 @@ class Application(Adw.Application):
         self.settings = config.settings()
         self.state = config.state()
         self.environment: Environment | None = None
+        self.limits = accounts.Limits()
         self.index: SessionIndex | None = None
         self.projects_root = None
         self.window: Window | None = None
@@ -98,9 +99,9 @@ class Application(Adw.Application):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-    def update_usage(self, data: dict) -> None:
+    def update_usage(self, data: dict, account: str = "") -> None:
         if self.window:
-            self.window.sidebar.set_usage(data)
+            self.window.sidebar.set_usage(data, account)
 
     def index_snapshot(self) -> list:
         """Sessions as last shown in the sidebar (no disk access)."""

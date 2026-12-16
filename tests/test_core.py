@@ -235,22 +235,62 @@ class TasksPanelTests(unittest.TestCase):
 
 class RateLimitTests(unittest.TestCase):
     def test_repeated_limit_events_keep_a_single_notice(self):
-        from atrium.chat import ChatView
         from atrium.widgets import Notice
 
-        view = ChatView.__new__(ChatView)  # only the feed and the limit state are needed
-        Gtk.Box.__init__(view)
-        view.feed = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        view._limit_notice = None
-        view._show_empty = lambda show: None
-        view._turn_texts = []
+        view = _limit_view([])
         notices = lambda: [w for w in _children(view.feed) if isinstance(w, Notice)]
         for _ in range(20):
             view._on_rate_limit({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1797090000})
         self.assertEqual(len(notices()), 1)
         self.assertIn("5-hour limit", notices()[0].label.get_label())
+        self.assertFalse(notices()[0].actions.get_visible())  # no other account to offer
         view._on_rate_limit({"status": "allowed"})
         self.assertEqual(notices(), [])
+
+    def test_limit_offers_the_next_account_and_switches_after_the_turn(self):
+        from atrium.widgets import Notice
+        view = _limit_view([{"id": "work", "name": "Work"}])
+        view.busy = True
+        view._on_rate_limit({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 4102444800})
+        notice = [w for w in _children(view.feed) if isinstance(w, Notice)][0]
+        button = notice.actions.get_first_child()
+        self.assertEqual(button.get_label(), "Continue with Work")
+        button.emit("clicked")
+        self.assertEqual(view.switched, [])  # waits for the turn to end
+        view._switch_when_idle, target = None, view._switch_when_idle
+        view.switch_account(target)
+        self.assertEqual(view.switched, ["restart"])
+        self.assertEqual((view.account_id, view.app.settings["active_account"]), ("work", "work"))
+        self.assertTrue(view._continue_after_start)
+        self.assertFalse(view.app.limits.available(""))
+
+
+def _limit_view(extra_accounts):
+    from atrium.accounts import Limits
+    from atrium.chat import ChatView
+
+    class FakeApp:
+        settings = {"accounts": extra_accounts, "active_account": "", "auto_switch_account": False}
+        limits = Limits()
+
+        def apply_settings(self):
+            pass
+
+    view = ChatView.__new__(ChatView)  # only the feed and the limit state are needed
+    Gtk.Box.__init__(view)
+    view.app = FakeApp()
+    view.feed = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    view._limit_notice = None
+    view._limit_offered = False
+    view._switch_when_idle = None
+    view._continue_after_start = False
+    view.account_id = ""
+    view.busy = False
+    view.switched = []
+    view.restart_process = lambda: view.switched.append("restart")
+    view._show_empty = lambda show: None
+    view._turn_texts = []
+    return view
 
 
 def _children(box):
@@ -423,3 +463,113 @@ class CacheIndicatorTests(unittest.TestCase):
     def test_tokens_short(self):
         from atrium.composer import tokens_short
         self.assertEqual([tokens_short(n) for n in (950, 412_345, 1_000_000)], ["950", "412k", "1.0M"])
+
+
+class TaskViewTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_agent_file_by_id_and_by_tool_use(self):
+        from atrium.taskview import find_agent_file, subagents_dir
+        folder = subagents_dir(self.dir / "s1.jsonl")
+        folder.mkdir(parents=True)
+        (folder / "agent-abc123.jsonl").write_text("")
+        (folder / "agent-abc123.meta.json").write_text(json.dumps({"toolUseId": "toolu_1"}))
+        self.assertEqual(find_agent_file(folder, agent_id="abc123").name, "agent-abc123.jsonl")
+        self.assertEqual(find_agent_file(folder, tool_use_id="toolu_1").name, "agent-abc123.jsonl")
+        self.assertIsNone(find_agent_file(folder, agent_id="../x"))
+        self.assertIsNone(find_agent_file(folder, tool_use_id="toolu_2"))
+
+    def test_jsonl_tail_reads_only_new_complete_records(self):
+        from atrium.taskview import JsonlTail
+        path = self.dir / "a.jsonl"
+        path.write_text(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n" + '{"type": "assi')
+        tail = JsonlTail(path)
+        self.assertEqual(len(tail.read()), 1)
+        with path.open("a") as handle:
+            handle.write('stant", "message": {"content": []}}\n' + json.dumps({"type": "attachment"}) + "\n")
+        self.assertEqual([r["type"] for r in tail.read()], ["assistant"])
+        self.assertEqual(tail.read(), [])
+
+    def test_agent_id_and_user_text(self):
+        from atrium.taskview import agent_id_from_result, user_text
+        self.assertEqual(agent_id_from_result("Async agent launched.\nagentId: a49f (internal)"), "a49f")
+        self.assertIsNone(user_text("<system-reminder>x</system-reminder>"))
+        self.assertIsNone(user_text([{"type": "tool_result", "content": "x"}]))
+        self.assertEqual(user_text([{"type": "text", "text": " hi "}]), "hi")
+
+    def test_shell_output_found_in_claude_temp_dir(self):
+        from atrium.taskview import find_shell_output, read_tail
+        tasks = self.dir / f"claude-{os.getuid()}" / "-proj" / "sess" / "tasks"
+        tasks.mkdir(parents=True)
+        (tasks / "b1.output").write_text("line1\nline2\n")
+        found = find_shell_output({"TMPDIR": str(self.dir)}, "sess", "b1")
+        self.assertEqual(read_tail(found), "line1\nline2\n")
+        self.assertIsNone(find_shell_output({"TMPDIR": str(self.dir)}, "sess", "../b1"))
+        big = tasks / "big.output"
+        big.write_text("x\n" * 10)
+        self.assertTrue(read_tail(big, limit=6).startswith("[14 earlier bytes not shown]"))
+
+
+class TaskKindTests(unittest.TestCase):
+    def test_agents_and_shells_are_counted_apart(self):
+        from atrium.tasks import TasksPanel
+        panel = TasksPanel()
+        panel.handle({"subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "tool_use_id": "t1",
+                      "description": "Review", "subagent_type": "code-reviewer", "accepts_messages": True})
+        panel.handle({"subtype": "task_started", "task_id": "b1", "task_type": "local_bash", "description": "build"})
+        self.assertEqual(panel.summary(), "1 agent running, 1 shell running")
+        self.assertTrue(panel.by_tool_use("t1").accepts_messages)
+        note = panel.handle({"subtype": "task_notification", "task_id": "b1", "status": "completed", "summary": "ok",
+                             "output_file": "/tmp/x.output"})
+        self.assertIn("completed", note)
+        self.assertEqual(panel.tasks["b1"].output_file, "/tmp/x.output")
+        self.assertEqual(panel.summary(), "1 agent running, 1 finished")
+
+
+class AccountTests(unittest.TestCase):
+    def settings(self, ids):
+        return {"accounts": [{"id": i, "name": f"Acc {i}"} for i in ids], "active_account": ""}
+
+    def test_find_token(self):
+        from atrium.accounts import find_token
+        token = "sk-ant-oat01-" + "Ab_9-" * 20
+        self.assertEqual(find_token(f"Your token:\n\n{token}\n\nStore it"), token)
+        self.assertIsNone(find_token("no token here sk-ant-api03-xyz"))
+
+    def test_next_account_skips_limited_ones(self):
+        from atrium.accounts import MAIN, Limits
+        import time as _time
+        settings = self.settings(["b", "c"])
+        limits = Limits()
+        self.assertEqual(limits.next_after(settings, MAIN), "b")
+        limits.hit("b", _time.time() + 600)
+        self.assertEqual(limits.next_after(settings, MAIN), "c")
+        limits.hit("c", None)
+        self.assertIsNone(limits.next_after(settings, MAIN))
+        limits.hit(MAIN, _time.time() - 1)  # already reset
+        self.assertEqual(limits.next_after(settings, "c"), MAIN)
+
+    def test_main_account_environment_is_untouched(self):
+        from atrium.accounts import MAIN, environment, listed
+        self.assertEqual(environment({"A": "1"}, MAIN), {"A": "1"})
+        self.assertEqual(listed({"accounts": [{"id": "x", "name": "X"}, {"id": 3}, "junk"]}), [{"id": "x", "name": "X"}])
+
+    def test_limit_text(self):
+        from atrium.chat import LIMIT_TEXT
+        self.assertTrue(LIMIT_TEXT.match("You've hit your 5-hour limit · resets 4:50pm (Europe/Madrid)"))
+        self.assertFalse(LIMIT_TEXT.match("I think you've hit your limit of patience"))
+
+
+class HandbackTests(unittest.TestCase):
+    def test_handback_pointer_is_not_a_summary(self):
+        from atrium.tasks import TasksPanel
+        panel = TasksPanel()
+        panel.handle({"subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "description": "Review"})
+        note = panel.handle({"subtype": "task_notification", "task_id": "a1", "status": "completed",
+                             "summary": 'This agent\'s report was delivered to you as a message from "a1" (its SubagentHandback call).'})
+        self.assertEqual(note, "Background agent completed: Review")

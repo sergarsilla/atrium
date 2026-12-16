@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from gi.repository import Adw, Gtk, Pango
+import os
 
-from . import sounds
+from gi.repository import Adw, GLib, Gtk, Pango, Vte
+
+from . import accounts, sounds
 
 SHORTCUTS = (
     ("Sessions", (
@@ -89,6 +91,9 @@ class PreferencesDialog(Adw.PreferencesDialog):
         args_row.connect("apply", lambda row: self._set("extra_args", row.get_text().strip()))
         sessions.add(args_row)
 
+        self.account_group = None
+        self._build_accounts(page)
+
         behaviour = Adw.PreferencesGroup(title="Behaviour")
         page.add(behaviour)
         views = Gtk.StringList.new(["Chat", "Terminal"])
@@ -112,6 +117,59 @@ class PreferencesDialog(Adw.PreferencesDialog):
         self._sound(alerts, "sound_attention", "Sound when Claude needs you")
         self._switch(alerts, "notify_background_only", "Only for sessions in the background", "Stay quiet for the tab you are looking at")
         self._switch(alerts, "notifications", "Desktop pop-ups", "Show a notification while Atrium is not the focused window")
+
+    # ---- accounts --------------------------------------------------------
+
+    def _build_accounts(self, page) -> None:
+        group = Adw.PreferencesGroup(
+            title="Accounts",
+            description="Continue on another Claude subscription when one reaches its usage limit. History, "
+            "settings and MCP servers are shared. Extra accounts sign in with a long-lived token, which "
+            "Claude Code does not allow for Remote Control or claude.ai connectors.",
+        )
+        if self.account_group:
+            page.remove(self.account_group)
+        self.account_group = group
+        self._accounts_page = page
+        page.add(group)
+        if not accounts.supported():
+            group.add(Adw.ActionRow(title="Unavailable", subtitle="Install libsecret's GObject bindings "
+                                    "(gir1.2-secret-1 on Debian, libsecret on Arch) to store account tokens."))
+            return
+        settings = self.app.settings
+        ids = accounts.all_ids(settings)
+        names = [accounts.name_of(settings, i) for i in ids]
+        active = Adw.ComboRow(title="New sessions use", model=Gtk.StringList.new(names),
+                              subtitle="Open sessions keep their account until they restart or switch")
+        active.set_selected(ids.index(settings["active_account"]) if settings["active_account"] in ids else 0)
+        active.connect("notify::selected", lambda row, _p: self._set("active_account", ids[row.get_selected()]))
+        group.add(active)
+        main = Adw.ActionRow(title="Main account", subtitle="The account Claude Code is logged in with (claude auth login)")
+        group.add(main)
+        for account in accounts.listed(settings):
+            row = Adw.ActionRow(title=account["name"], subtitle="Token in the keyring")
+            remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Remove {account['name']}")
+            remove.add_css_class("flat")
+            remove.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {account['name']}"])
+            remove.connect("clicked", lambda _b, account_id=account["id"]: self._remove_account(account_id))
+            row.add_suffix(remove)
+            group.add(row)
+        add = Adw.ButtonRow(title="Add Account…", start_icon_name="list-add-symbolic")
+        add.connect("activated", lambda *_: AddAccountDialog(self.app, self._accounts_changed).present(self))
+        group.add(add)
+        auto = Adw.SwitchRow(title="Switch without asking", subtitle="When a limit is reached, move the session "
+                             "to the next account that has usage left and continue",
+                             active=bool(settings["auto_switch_account"]))
+        auto.connect("notify::active", lambda r, _p: self._set("auto_switch_account", r.get_active()))
+        group.add(auto)
+
+    def _remove_account(self, account_id: str) -> None:
+        accounts.remove(self.app.settings, account_id)
+        self._accounts_changed()
+
+    def _accounts_changed(self) -> None:
+        self.app.apply_settings()
+        self._build_accounts(self._accounts_page)
 
     def _switch(self, group, key: str, title: str, subtitle: str) -> None:
         row = Adw.SwitchRow(title=title, subtitle=subtitle, active=bool(self.app.settings[key]))
@@ -161,3 +219,91 @@ class ShortcutsDialog(Adw.Dialog):
         view = Adw.ToolbarView(content=page)
         view.add_top_bar(Adw.HeaderBar())
         self.set_child(view)
+
+
+class AddAccountDialog(Adw.Dialog):
+    """Runs `claude setup-token` in a terminal and stores the token it prints."""
+
+    def __init__(self, app, on_added):
+        super().__init__(title="Add Account", content_width=1040, content_height=640)
+        self.app = app
+        self.on_added = on_added
+        header = Adw.HeaderBar()
+        self.add_button = Gtk.Button(label="Add", sensitive=False)
+        self.add_button.add_css_class("suggested-action")
+        self.add_button.connect("clicked", self._on_add)
+        header.pack_end(self.add_button)
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12,
+                      margin_start=12, margin_end=12)
+        intro = Gtk.Label(xalign=0, wrap=True, label="Sign in with the other account in the browser that opens. "
+                          "Claude Code then prints a token here, which Atrium keeps in your keyring. "
+                          "If the browser is already signed in to your main account, sign out there first.")
+        box.append(intro)
+        self.terminal = Vte.Terminal(vexpand=True, font_scale=0.85, scrollback_lines=2000)
+        self.terminal.connect("contents-changed", self._on_contents)
+        self.terminal.connect("child-exited", lambda *_: self._on_contents(self.terminal))
+        frame = Gtk.Frame(child=self.terminal)
+        box.append(frame)
+        fields = Adw.PreferencesGroup()
+        self.name_row = Adw.EntryRow(title="Name", text=f"Account {len(accounts.listed(app.settings)) + 2}")
+        self.name_row.connect("changed", lambda *_: self._validate())
+        self.token_row = Adw.PasswordEntryRow(title="Token (filled in automatically, or paste it)")
+        self.token_row.connect("changed", lambda *_: self._validate())
+        fields.add(self.name_row)
+        fields.add(self.token_row)
+        box.append(fields)
+        self.error = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self.error.add_css_class("error")
+        box.append(self.error)
+        toolbar.set_content(box)
+        self.set_child(toolbar)
+        self._spawn()
+
+    def _spawn(self) -> None:
+        claude = self.app.environment.claude
+        if not claude:
+            self.terminal.feed(b"Claude Code was not found on PATH.\r\n")
+            return
+        env = dict(self.app.environment.env)
+        env.pop(accounts.TOKEN_VAR, None)
+        self.terminal.spawn_async(
+            Vte.PtyFlags.DEFAULT, os.path.expanduser("~"), [claude, "setup-token"],
+            [f"{k}={v}" for k, v in env.items()], GLib.SpawnFlags.DEFAULT,
+            None, None, -1, None, self._on_spawned, None,
+        )
+
+    def _on_spawned(self, _terminal, _pid, error, *_):
+        if error:
+            self.terminal.feed(f"Could not start Claude Code: {error.message}\r\n".encode())
+
+    def _on_contents(self, terminal) -> None:
+        if self.token_row.get_text():
+            return
+        token = accounts.find_token(terminal.get_text_format(Vte.Format.TEXT) or "")
+        if token:
+            self.token_row.set_text(token)
+
+    def _validate(self) -> None:
+        token = self.token_row.get_text().strip()
+        ok = bool(self.name_row.get_text().strip()) and accounts.TOKEN.fullmatch(token) is not None
+        self.add_button.set_sensitive(ok)
+        if token and not ok and not accounts.TOKEN.fullmatch(token):
+            self._show_error("That does not look like a token from claude setup-token (sk-ant-oat…).")
+        else:
+            self.error.set_visible(False)
+
+    def _show_error(self, text: str) -> None:
+        self.error.set_label(text)
+        self.error.set_visible(True)
+
+    def _on_add(self, _button) -> None:
+        try:
+            accounts.add(self.app.settings, self.name_row.get_text().strip(), self.token_row.get_text().strip())
+        except GLib.Error as error:
+            self._show_error(f"Could not save the token in the keyring: {error.message}")
+            return
+        self.on_added()
+        self.close()

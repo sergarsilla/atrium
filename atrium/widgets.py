@@ -217,6 +217,20 @@ class Notice(Gtk.Box):
             expander = Gtk.Expander(label="Details")
             expander.set_child(markdown.code_block(detail, "", max_lines=PREVIEW_LINES))
             self.append(expander)
+        self.actions = Gtk.Box(spacing=8, halign=Gtk.Align.START, visible=False)
+        self.append(self.actions)
+
+    def set_actions(self, actions: list[tuple[str, object]]) -> None:
+        """Buttons under the text, e.g. [("Continue with Work", callback)]; the first is suggested."""
+        while (child := self.actions.get_first_child()):
+            self.actions.remove(child)
+        for index, (label, callback) in enumerate(actions):
+            button = Gtk.Button(label=label)
+            if index == 0:
+                button.add_css_class("suggested-action")
+            button.connect("clicked", lambda _b, cb=callback: cb())
+            self.actions.append(button)
+        self.actions.set_visible(bool(actions))
 
 
 class Divider(Gtk.Box):
@@ -359,8 +373,14 @@ class ToolCard(Gtk.Box):
         self.background_button = Gtk.Button(icon_name="go-bottom-symbolic", tooltip_text="Run in background", visible=False, valign=Gtk.Align.CENTER)
         self.background_button.add_css_class("flat")
         self.background_button.update_property([Gtk.AccessibleProperty.LABEL], ["Run in background"])
+        self.conversation_button = Gtk.Button(icon_name="view-reveal-symbolic", tooltip_text="Open the agent's conversation",
+                                              visible=False, valign=Gtk.Align.CENTER)
+        self.conversation_button.add_css_class("flat")
+        self.conversation_button.update_property([Gtk.AccessibleProperty.LABEL], ["Open the agent's conversation"])
+        self.result_text = ""
         line = Gtk.Box()
         line.append(self.header)
+        line.append(self.conversation_button)
         line.append(self.background_button)
         self.append(line)
 
@@ -396,11 +416,19 @@ class ToolCard(Gtk.Box):
         self.background_button.connect("clicked", lambda *_: (callback(self.tool_id), self.background_button.set_visible(False)))
         self.background_button.set_visible(True)
 
+    def offer_conversation(self, callback) -> None:
+        """Subagent cards open the agent's own conversation (taskview.TaskViewer)."""
+        if self.conversation_button.get_visible():
+            return
+        self.conversation_button.connect("clicked", lambda *_: callback(self))
+        self.conversation_button.set_visible(True)
+
     def set_result(self, content, is_error: bool) -> None:
         self.done = True
         self.background_button.set_visible(False)
         self.status.set_visible_child_name("error" if is_error else "ok")
         text = result_text(content).strip()
+        self.result_text = text
         if len(text) > MAX_RESULT_CHARS:
             text = text[:MAX_RESULT_CHARS] + f"\n[{len(text) - MAX_RESULT_CHARS:,} more characters not shown]"
         child = self.output_slot.get_first_child()

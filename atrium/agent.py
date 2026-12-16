@@ -131,8 +131,10 @@ class ClaudeAgent(GObject.Object):
         kind = message.get("type")
         if kind == "control_response":
             response = message.get("response") or {}
-            callback = self._pending.pop(response.get("request_id"), None)
-            if callable(callback):
+            callback, on_error = self._pending.pop(response.get("request_id"), (None, None))
+            if response.get("subtype") != "success" and callable(on_error):
+                on_error(str(response.get("error") or "The request failed."))
+            elif callable(callback):
                 payload = response.get("response") if response.get("subtype") == "success" else None
                 callback(payload)
             return
@@ -173,9 +175,10 @@ class ClaudeAgent(GObject.Object):
             return
         self._flush()
 
-    def request(self, subtype: str, payload: dict, callback=None) -> None:
+    def request(self, subtype: str, payload: dict, callback=None, on_error=None) -> None:
+        """callback(response or None); with on_error, failures go there as a message instead."""
         request_id = str(uuid.uuid4())
-        self._pending[request_id] = callback
+        self._pending[request_id] = (callback, on_error)
         self._send({"type": "control_request", "request_id": request_id, "request": {"subtype": subtype, **payload}})
 
     def _respond(self, request_id: str, response: dict) -> None:

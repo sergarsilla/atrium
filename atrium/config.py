@@ -30,6 +30,9 @@ DEFAULT_SETTINGS = {
     "default_view": "chat",
     "chrome": "auto",
     "prune_screenshots": True,
+    "accounts": [],
+    "active_account": "",
+    "auto_switch_account": False,
 }
 
 DEFAULT_STATE = {

@@ -143,6 +143,9 @@ class UsageMeter(Gtk.Box):
         self.add_css_class("usage-meter")
         self.peak = 0.0
         self.rows = {}
+        self.account = Gtk.Label(xalign=0, visible=False)
+        self.account.add_css_class("caption-heading")
+        self.append(self.account)
         for key, label in self.WINDOWS:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             head = Gtk.Box(spacing=6)
@@ -161,7 +164,9 @@ class UsageMeter(Gtk.Box):
             self.append(box)
             self.rows[key] = (box, value, bar)
 
-    def update(self, data: dict) -> None:
+    def update(self, data: dict, account: str = "") -> None:
+        self.account.set_label(account)
+        self.account.set_visible(bool(account))
         limits = data.get("rate_limits") if isinstance(data, dict) else None
         if not isinstance(limits, dict):
             self.set_visible(False)
@@ -311,8 +316,8 @@ class Sidebar(Gtk.Box):
         self._persist()
         self.rebuild(force=True)
 
-    def set_usage(self, data: dict) -> None:
-        self.usage.update(data)
+    def set_usage(self, data: dict, account: str = "") -> None:
+        self.usage.update(data, account)
         self.emit("changed")
 
     # ---- data -----------------------------------------------------------

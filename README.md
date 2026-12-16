@@ -27,6 +27,10 @@ Around the sessions:
 - Each tab shows whether it is busy or waiting for you. A desktop notification appears when a
   background session needs you.
 - Tabs reopen on the next start. Only the visible one is resumed.
+- Background shells and subagents are listed above the composer. Open one to follow a
+  subagent's own conversation (its prompt, tool calls and report) or a shell's live output,
+  stop it, or send a running agent a message. Subagent cards in the chat open the same view,
+  also in saved sessions.
 
 ## Install
 
@@ -52,14 +56,14 @@ Fedora and openSUSE if any are missing. It installs for your user only and needs
 
 ```sh
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-vte-3.91 \
-  gir1.2-gtksource-5 python3-markdown-it sound-theme-freedesktop git
+  gir1.2-gtksource-5 gir1.2-secret-1 python3-markdown-it sound-theme-freedesktop git
 git clone https://github.com/sergarsilla/atrium.git
 cd atrium && ./install.sh
 ```
 
 Claude Code must be installed and logged in for the same user (`claude` on your PATH in a
 login shell). `sound-theme-freedesktop` only provides the notification sounds; without it
-Atrium stays silent. Update later with `git pull && ./install.sh`.
+Atrium stays silent, and `gir1.2-secret-1` is only needed for extra accounts. Update later with `git pull && ./install.sh`.
 
 ## Security notes
 
@@ -76,6 +80,20 @@ Atrium stays silent. Update later with `git pull && ./install.sh`.
   gives up if the file changes meanwhile; turn it off under Preferences → Behaviour.
 
 ## Usage limits
+
+### More than one account
+
+Under Preferences → Accounts you can add other Claude subscriptions. When a session reaches a
+usage limit, Atrium offers to restart it on the next account that still has usage and tells
+Claude to continue; with "Switch without asking" it does so by itself. History, settings, MCP
+servers and plugins stay shared, so the conversation carries on unchanged.
+
+Extra accounts sign in through `claude setup-token`, run inside Atrium. The token is kept in
+your desktop keyring (libsecret) and passed to Claude Code as `CLAUDE_CODE_OAUTH_TOKEN`; it
+never touches disk in Atrium's files. Claude Code does not allow these tokens for Remote
+Control or claude.ai connectors, so those only work on the main account.
+
+### Screenshots in long sessions
 
 Resuming a session resends the whole conversation, and every screenshot a tool took (Claude in
 Chrome, computer use) is billed again on that resume and on every later call. Before each

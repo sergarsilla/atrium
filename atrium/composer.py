@@ -6,9 +6,10 @@ import os
 import subprocess
 import threading
 
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
-from .widgets import scaled_png, thumbnail
+from . import images
+from .widgets import thumbnail
 
 PERMISSION_MODES = [
     ("default", "Ask before edits"),
@@ -85,10 +86,14 @@ def tokens_short(count: int) -> str:
 
 
 class Attachment(GObject.Object):
-    def __init__(self, texture: Gdk.Texture, png: bytes):
+    """An image ready to send: encoded data plus a small preview for the UI."""
+
+    def __init__(self, prepared: images.PreparedImage):
         super().__init__()
-        self.texture = texture
-        self.png = png
+        self.data = prepared.data
+        self.media_type = prepared.media_type
+        self.texture = images.texture(prepared.preview)
+        self.order = 0
 
 
 class Composer(Gtk.Box):
@@ -109,12 +114,22 @@ class Composer(Gtk.Box):
         self.commands: list[dict] = []
         self.models: list[dict] = []
         self.attachments: list[Attachment] = []
+        self._preparing = 0
         self._files: list[str] | None = None
         self._suggest_kind: str | None = None
         self._syncing = False
 
         self.thumbs = Gtk.Box(spacing=6, visible=False)
         self.append(self.thumbs)
+        self.error_label = Gtk.Label(xalign=0, wrap=True, visible=False)
+        self.error_label.add_css_class("error")
+        self.error_label.add_css_class("caption")
+        self.append(self.error_label)
+        self._submit_when_ready = False
+        self.history: list[str] = []
+        self._history_index: int | None = None  # None: editing the draft, not a recalled prompt
+        self._draft = ""
+        self._recalling = False
 
         overlay = Gtk.Overlay()
         self.buffer = Gtk.TextBuffer()
@@ -145,9 +160,12 @@ class Composer(Gtk.Box):
         keys.connect("key-pressed", self._on_key)
         self.text.add_controller(keys)
 
+        # Capture phase on the composer: the text view's built-in drop target would otherwise
+        # take a file manager's drag as plain text and insert its path.
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         drop.connect("drop", self._on_drop)
-        self.text.add_controller(drop)
+        self.add_controller(drop)
 
         bar = Gtk.Box(spacing=4)
         attach = Gtk.Button(icon_name="mail-attachment-symbolic", tooltip_text="Attach images")
@@ -330,6 +348,9 @@ class Composer(Gtk.Box):
             self._submit()
 
     def _submit(self) -> None:
+        if self._preparing:
+            self._submit_when_ready = True  # sent as soon as the images are ready
+            return
         text = self._text().strip()
         if not text and not self.attachments:
             return
@@ -395,7 +416,49 @@ class Composer(Gtk.Box):
             return True
         if ctrl and not shift and keyval in (Gdk.KEY_v, Gdk.KEY_V):
             return self.paste_image_if_any()
+        if keyval in (Gdk.KEY_Up, Gdk.KEY_Down) and not (shift or ctrl or state & Gdk.ModifierType.ALT_MASK):
+            return self._recall(-1 if keyval == Gdk.KEY_Up else 1)
         return False
+
+    # ---- prompt history -------------------------------------------------
+
+    def set_history(self, prompts: list[str]) -> None:
+        """Earlier prompts loaded from disk go before any sent while they were loading."""
+        self.history = list(prompts) + [p for p in self.history if p not in prompts[-len(self.history):]] if self.history else list(prompts)
+        self._history_index = None
+
+    def remember(self, text: str) -> None:
+        if text.strip() and (not self.history or self.history[-1] != text):
+            self.history.append(text)
+        self._history_index = None
+
+    def _recall(self, step: int) -> bool:
+        """Up on the first line goes back through earlier prompts, Down on the last line
+        forward and finally back to the unsent draft, like the CLI."""
+        cursor = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        if step < 0 and (cursor.get_line() != 0 or not self.history):
+            return False
+        if step > 0 and (cursor.get_line() != self.buffer.get_line_count() - 1 or self._history_index is None):
+            return False
+        if self._history_index is None:
+            self._draft = self._text()
+            index = len(self.history) - 1
+        else:
+            index = self._history_index + step
+        if index < 0:
+            return True  # already at the oldest prompt
+        if index >= len(self.history):
+            self._history_index, text = None, self._draft
+        else:
+            self._history_index, text = index, self.history[index]
+        self._recalling = True
+        try:
+            self.buffer.set_text(text)
+        finally:
+            self._recalling = False
+        self.buffer.place_cursor(self.buffer.get_end_iter())
+        self.text.scroll_mark_onscreen(self.buffer.get_insert())
+        return True
 
     # ---- images ---------------------------------------------------------
 
@@ -404,26 +467,74 @@ class Composer(Gtk.Box):
             self.text.emit("paste-clipboard")
 
     def paste_image_if_any(self) -> bool:
+        """A copied picture, or image files copied in a file manager, become attachments."""
         clipboard = self.get_clipboard()
         formats = clipboard.get_formats()
-        if not formats.contain_gtype(Gdk.Texture):
-            return False
+        if formats.contain_gtype(Gdk.Texture):
+            def done(cb, result):
+                try:
+                    texture = cb.read_texture_finish(result)
+                except GLib.Error:
+                    return
+                if texture:
+                    self.add_image(texture)
 
-        def done(cb, result):
-            try:
-                texture = cb.read_texture_finish(result)
-            except GLib.Error:
-                return
-            if texture:
-                self.add_image(texture)
+            clipboard.read_texture_async(None, done)
+            return True
+        if formats.contain_gtype(Gdk.FileList):
+            def files_read(cb, result):
+                try:
+                    value = cb.read_value_finish(result)
+                except GLib.Error:
+                    value = None
+                files = [f for f in (value.get_files() if value else []) if f.get_path()]
+                if not files:
+                    self.text.emit("paste-clipboard")  # e.g. web links: paste them as text
+                    return
+                mentions = self._attach_files(files)
+                if mentions:
+                    self.insert_text(" ".join(mentions) + " ")
 
-        clipboard.read_texture_async(None, done)
-        return True
+            clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, files_read)
+            return True
+        return False
 
     def add_image(self, texture: Gdk.Texture) -> None:
-        self.attachments.append(Attachment(texture, scaled_png(texture)))
+        pixbuf = images.pixbuf_from_texture(texture)
+        self._prepare(lambda: images.prepare_pixbuf(pixbuf, keep_png=True), "the pasted image")
+
+    def _prepare(self, work, label: str) -> None:
+        self._preparing += 1
         self._render_thumbs()
         self._sync_send()
+        self._prepare_seq = getattr(self, "_prepare_seq", 0) + 1
+        order = self._prepare_seq
+
+        def done(prepared, error):
+            self._preparing -= 1
+            if prepared:
+                attachment = Attachment(prepared)
+                attachment.order = order  # images finish in any order; keep the order they were added in
+                self.attachments.append(attachment)
+                self.attachments.sort(key=lambda a: a.order)
+            else:
+                self.show_error(f"Could not attach {label}: {error}")
+            self._render_thumbs()
+            self._sync_send()
+            if not self._preparing and self._submit_when_ready:
+                self._submit_when_ready = False
+                self._submit()
+
+        images.run_async(work, done)
+
+    def show_error(self, text: str) -> None:
+        self.error_label.set_label(text)
+        self.error_label.set_visible(True)
+        GLib.timeout_add_seconds(6, lambda: self.error_label.set_visible(False) and False)
+
+    @property
+    def preparing(self) -> bool:
+        return self._preparing > 0
 
     def _render_thumbs(self) -> None:
         while child := self.thumbs.get_first_child():
@@ -438,7 +549,15 @@ class Composer(Gtk.Box):
             remove.connect("clicked", lambda _b, a=attachment: self._remove_attachment(a))
             overlay.add_overlay(remove)
             self.thumbs.append(overlay)
-        self.thumbs.set_visible(bool(self.attachments))
+        for _ in range(self._preparing):
+            slot = Gtk.Box(width_request=64, height_request=64, valign=Gtk.Align.START)
+            slot.add_css_class("thumb")
+            slot.add_css_class("thumb-loading")
+            spin = Adw.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, hexpand=True)
+            slot.append(spin)
+            slot.set_tooltip_text("Preparing image")
+            self.thumbs.append(slot)
+        self.thumbs.set_visible(bool(self.attachments) or self._preparing > 0)
 
     def _remove_attachment(self, attachment: Attachment) -> None:
         self.attachments.remove(attachment)
@@ -458,28 +577,32 @@ class Composer(Gtk.Box):
                 files = dlg.open_multiple_finish(result)
             except GLib.Error:
                 return
-            for i in range(files.get_n_items()):
-                self._load_image_file(files.get_item(i))
+            self._attach_files([files.get_item(i) for i in range(files.get_n_items())])
 
         dialog.open_multiple(self.get_root(), None, done)
 
-    def _load_image_file(self, gfile: Gio.File) -> bool:
-        try:
-            self.add_image(Gdk.Texture.new_from_file(gfile))
-            return True
-        except GLib.Error:
-            return False
+    def _attach_files(self, files) -> list[str]:
+        """Attach the images among `files`; returns @-mentions for the rest."""
+        mentions = []
+        for gfile in files:
+            path = gfile.get_path()
+            if not path:
+                continue
+            try:
+                kind = gfile.query_info("standard::content-type", Gio.FileQueryInfoFlags.NONE, None).get_content_type()
+            except GLib.Error:
+                kind = ""
+            if kind.startswith("image/") and GdkPixbuf.Pixbuf.get_file_info(path)[0] is not None:
+                self._prepare(lambda p=path: images.prepare_file(p), os.path.basename(path))
+            else:
+                mentions.append(self._mention(path))
+        return mentions
 
     def _on_drop(self, _target, value, _x, _y) -> bool:
-        paths = []
-        for gfile in value.get_files():
-            info_type = (gfile.query_info("standard::content-type", Gio.FileQueryInfoFlags.NONE, None).get_content_type() if gfile.query_exists(None) else "")
-            if info_type.startswith("image/") and self._load_image_file(gfile):
-                continue
-            if gfile.get_path():
-                paths.append(self._mention(gfile.get_path()))
-        if paths:
-            self.insert_text(" ".join(paths) + " ")
+        mentions = self._attach_files(value.get_files())
+        if mentions:
+            self.insert_text(" ".join(mentions) + " ")
+        self.text.grab_focus()
         return True
 
     def _mention(self, path: str) -> str:
@@ -510,6 +633,9 @@ class Composer(Gtk.Box):
         return (token, start, cursor) if token else None
 
     def _update_suggestions(self) -> None:
+        if self._recalling:
+            self.popover.popdown()
+            return
         current = self._current_token()
         items: list[tuple[str, str, str]] = []
         if current:

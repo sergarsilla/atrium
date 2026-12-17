@@ -839,19 +839,3 @@ def texture_from_png(data: bytes) -> Gdk.Texture | None:
         return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
     except GLib.Error:
         return None
-
-
-def scaled_png(texture: Gdk.Texture, max_side: int = 1568) -> bytes:
-    """Downscale large images the way Claude's vision pipeline would anyway."""
-    png = texture.save_to_png_bytes().get_data()
-    width, height = texture.get_width(), texture.get_height()
-    if max(width, height) <= max_side:
-        return png
-    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
-    loader.write(png)
-    loader.close()
-    pixbuf = loader.get_pixbuf()
-    scale = max_side / max(width, height)
-    small = pixbuf.scale_simple(int(width * scale), int(height * scale), GdkPixbuf.InterpType.BILINEAR)
-    ok, data = small.save_to_bufferv("png", [], [])
-    return bytes(data) if ok else png

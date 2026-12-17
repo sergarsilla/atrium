@@ -573,3 +573,84 @@ class HandbackTests(unittest.TestCase):
         note = panel.handle({"subtype": "task_notification", "task_id": "a1", "status": "completed",
                              "summary": 'This agent\'s report was delivered to you as a message from "a1" (its SubagentHandback call).'})
         self.assertEqual(note, "Background agent completed: Review")
+
+
+class PromptHistoryTests(unittest.TestCase):
+    def test_load_and_record_share_the_cli_format(self):
+        from atrium import history
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.jsonl"
+            path.write_text('{"display":"/usage","project":"/p"}\n{"display":"other","project":"/q"}\n')
+            history.record(path, "/p", "s1", "fix the bug")
+            history.record(path, "/p", "s1", "fix the bug")
+            self.assertEqual(history.load(path, "/p"), ["/usage", "fix the bug"])
+            last = json.loads(path.read_text().splitlines()[-1])
+            self.assertEqual((last["project"], last["sessionId"], last["pastedContents"]), ("/p", "s1", {}))
+
+    def test_up_and_down_walk_the_history_and_return_to_the_draft(self):
+        from atrium.composer import Composer
+        composer = Composer("/tmp")
+        composer.set_history(["first", "second\nline"])
+        composer.buffer.set_text("draft")
+        text = lambda: composer._text()
+        self.assertTrue(composer._recall(-1))
+        self.assertEqual(text(), "second\nline")
+        # cursor sits at the end (last line), so Up must first move inside the text
+        self.assertFalse(composer._recall(-1))
+        composer.buffer.place_cursor(composer.buffer.get_start_iter())
+        self.assertTrue(composer._recall(-1))
+        self.assertEqual(text(), "first")
+        self.assertTrue(composer._recall(-1))  # oldest: stays
+        self.assertEqual(text(), "first")
+        self.assertTrue(composer._recall(1))
+        self.assertTrue(composer._recall(1))
+        self.assertEqual(text(), "draft")
+        self.assertFalse(composer._recall(1))  # not browsing any more: Down is a normal key
+        self.assertFalse(composer.popover.get_visible())
+
+    def test_slash_prompt_recall_does_not_open_suggestions(self):
+        from atrium.composer import Composer
+        composer = Composer("/tmp")
+        composer.set_commands([{"name": "usage", "description": "Show usage", "tag": ""}])
+        composer.set_history(["/usage"])
+        composer._recall(-1)
+        self.assertEqual(composer._text(), "/usage")
+        self.assertFalse(composer.popover.get_visible())
+
+
+class ImageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pixbuf(self, w, h, alpha=False):
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, alpha, 8, w, h)
+        pb.fill(0x3366ccff)
+        return pb
+
+    def test_large_photo_is_scaled_and_sent_as_jpeg_upright(self):
+        from atrium import images
+        path = self.dir / "photo.jpg"
+        self.pixbuf(4000, 3000).savev(str(path), "jpeg", ["quality"], ["90"])
+        prepared = images.prepare_file(str(path))
+        self.assertEqual((prepared.media_type, prepared.width, prepared.height), ("image/jpeg", 1568, 1176))
+        self.assertLessEqual(max(prepared.preview.get_width(), prepared.preview.get_height()), images.PREVIEW_SIDE)
+
+    def test_png_stays_png_and_texture_paste_works(self):
+        from atrium import images
+        path = self.dir / "shot.png"
+        self.pixbuf(800, 600).savev(str(path), "png", [], [])
+        self.assertEqual(images.prepare_file(str(path)).media_type, "image/png")
+        texture = images.texture(self.pixbuf(3000, 2000, alpha=True))
+        prepared = images.prepare_pixbuf(images.pixbuf_from_texture(texture), keep_png=True)
+        self.assertEqual((prepared.media_type, prepared.width), ("image/png", 1568))
+
+    def test_not_an_image_raises_a_glib_error(self):
+        from atrium import images
+        path = self.dir / "fake.jpg"
+        path.write_text("nope")
+        with self.assertRaises(GLib.Error):
+            images.prepare_file(str(path))

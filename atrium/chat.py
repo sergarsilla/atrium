@@ -14,7 +14,7 @@ from pathlib import Path
 from gi.repository import Adw, GLib, GObject, Gtk
 
 from .agent import ClaudeAgent
-from . import accounts, commands
+from . import accounts, commands, history
 from .composer import Composer
 from .tasks import TasksPanel
 from .taskview import TaskViewer, agent_id_from_result, find_agent_file, find_shell_output, subagents_dir
@@ -180,6 +180,9 @@ class ChatView(Gtk.Box):
         self.composer.connect("mcp-opened", lambda _c, popover: self._show_mcp(popover))
         self.composer.connect("remote-stop", lambda *_: self.toggle_remote_control())
         bottom.append(self.composer)
+        prompts_file = history.history_file(app.projects_root)
+        threading.Thread(target=lambda: GLib.idle_add(self.composer.set_history, history.load(prompts_file, cwd)),
+                         daemon=True).start()
 
         self.bottom_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.bottom_slot.add_css_class("chat-bottom")
@@ -974,6 +977,9 @@ class ChatView(Gtk.Box):
     # ---- user actions ---------------------------------------------------
 
     def _on_submit(self, _composer, text: str, attachments) -> None:
+        if _composer is not None and text.strip():
+            self.composer.remember(text)
+            history.record(history.history_file(self.app.projects_root), self.cwd, self.session_id, text)
         if text.startswith("/"):
             typed, _, argument = text[1:].partition(" ")
             name = commands.canonical(typed.lower())
@@ -995,10 +1001,9 @@ class ChatView(Gtk.Box):
             if not self.agent:
                 return
         self._show_empty(False)
-        images = [a.texture for a in attachments]
-        self._append(UserBubble(text, images))
+        self._append(UserBubble(text, [a.texture for a in attachments]))
         content = [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(a.png).decode()}}
+            {"type": "image", "source": {"type": "base64", "media_type": a.media_type, "data": base64.b64encode(a.data).decode()}}
             for a in attachments
         ]
         if text:

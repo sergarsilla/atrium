@@ -8,8 +8,9 @@ Atrium never reimplements the agent. Every session is the real `claude` CLI, sho
 - **Chat**: `claude` runs over its stream-json protocol, the same one the official IDE extension
   uses. Replies render natively: Markdown with tables and highlighted code, tool calls as
   expandable cards with diffs, and inline prompts for permissions, questions and plan approval.
-  Other features: a task panel, image paste, `/` command and `@file` completion, and
-  permission-mode and model pickers.
+  Other features: a task panel, images by paste, drag and drop or file picker (photos are
+  rotated upright and scaled in the background), `/` command and `@file` completion, Up/Down
+  prompt history shared with the CLI, and permission-mode and model pickers.
 - **Terminal**: the full interactive CLI in a GTK terminal, for screens that only exist there
   (`/config`, `/mcp`, `/plugin`, `/login`…).
 
@@ -75,9 +76,11 @@ Atrium stays silent, and `gir1.2-secret-1` is only needed for extra accounts. Up
 - In stream-json mode the CLI does not show its folder-trust dialog. Before the first chat in a
   folder that Claude Code does not already trust (directly or through a parent), Atrium asks
   you itself.
-- Settings and state are written atomically with mode 0600. The only write to `~/.claude` is
-  the screenshot pruning below, which rewrites a transcript atomically, keeps its mode, and
-  gives up if the file changes meanwhile; turn it off under Preferences → Behaviour.
+- Settings and state are written atomically with mode 0600. Atrium writes to `~/.claude` in two
+  places: it appends the prompts you send to `history.jsonl`, in the CLI's own format, so Up in
+  the composer and in the terminal recalls them; and the screenshot pruning below rewrites a
+  transcript atomically, keeps its mode, and gives up if the file changes meanwhile (turn it off
+  under Preferences → Behaviour).
 
 ## Usage limits
 

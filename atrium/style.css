@@ -86,6 +86,7 @@
 }
 .user-bubble label { line-height: 1.45; }
 .thumb { border-radius: 10px; }
+.thumb-loading { background: alpha(currentColor, 0.08); }
 
 .code-block {
   background: alpha(currentColor, 0.045);

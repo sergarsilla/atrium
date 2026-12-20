@@ -18,8 +18,20 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   exit 0
 fi
 
+# Pin the interpreter checked below: the launcher may run under another PATH (a
+# desktop session, a hotkey) where `python3` resolves to a Python without GObject.
+PYTHON="$(command -v python3 || true)"
+if [ -z "$PYTHON" ]; then
+  echo "python3 not found" >&2
+  exit 1
+fi
+PYTHON="$("$PYTHON" -I -c 'import sys; print(sys.executable)')"
+case "$PYTHON" in
+  *[\'\"\$\`\\]*) echo "The python3 path must not contain quotes, \$, \` or backslashes" >&2; exit 1 ;;
+esac
+
 # Present but too old (e.g. Debian 12, Ubuntu 24.04): say so instead of listing packages again.
-versions=$(python3 -I -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); from gi.repository import Gtk, Adw; print(Gtk.get_minor_version(), Adw.MINOR_VERSION)' 2>/dev/null || true)
+versions=$("$PYTHON" -I -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); from gi.repository import Gtk, Adw; print(Gtk.get_minor_version(), Adw.MINOR_VERSION)' 2>/dev/null || true)
 if [ -n "$versions" ]; then
   read -r gtk_minor adw_minor <<< "$versions"
   if [ "$gtk_minor" -lt 16 ] || [ "$adw_minor" -lt 6 ]; then
@@ -29,7 +41,7 @@ if [ -n "$versions" ]; then
   fi
 fi
 
-if ! python3 -I - <<'PY' 2>/dev/null
+if ! "$PYTHON" -I - <<'PY' 2>/dev/null
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("Vte", "3.91")
 gi.require_version("GtkSource", "5")
@@ -56,7 +68,7 @@ find "$APP_DIR" -name '__pycache__' -prune -exec rm -rf {} +
 cat > "$BIN" <<LAUNCHER
 #!/bin/sh
 # -P: never import modules from the current directory.
-PYTHONPATH='$APP_DIR' exec python3 -P -m atrium "\$@"
+PYTHONPATH='$APP_DIR' exec '$PYTHON' -P -m atrium "\$@"
 LAUNCHER
 chmod +x "$BIN"
 

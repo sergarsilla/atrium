@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import uuid as uuid_module
 import json
 import logging
 import os
@@ -16,7 +17,7 @@ from gi.repository import Adw, GLib, GObject, Gtk
 
 from .agent import ClaudeAgent
 from . import accounts, commands, history
-from .composer import Composer
+from .composer import Composer, tokens_short
 from .tasks import TasksPanel
 from .taskview import TaskViewer, agent_id_from_result, find_agent_file, find_shell_output, subagents_dir
 from .project_start import ProjectStart
@@ -31,6 +32,7 @@ from .widgets import (
     PermissionPrompt,
     PlanPrompt,
     QuestionPrompt,
+    SideAnswer,
     ThinkingBlock,
     TodoPanel,
     ToolCard,
@@ -111,6 +113,7 @@ class ChatView(Gtk.Box):
         self.fork_at: str | None = None  # a fork "from here": the message the new chat resumes at
         self._awaiting_ids: list = []  # sent prompts whose message id the CLI has not echoed yet
         self._after_ready: list = []
+        self._btw_history: list[dict] = []
         self._effort: str | None = None  # this session's effort; None follows the settings
         self._configured_effort: str | None = None
         self._effort_levels: list[str] = []
@@ -765,11 +768,33 @@ class ChatView(Gtk.Box):
         uuid = message.get("uuid")
         if not uuid:
             return
-        for bubble in list(self._awaiting_ids):
-            if bubble.text.strip() == (text or "").strip():
-                self._awaiting_ids.remove(bubble)
-                bubble.set_message(uuid, self._rewind_from, self._fork_from)
-                return
+        match = next((b for b in self._awaiting_ids if b.sent_uuid == uuid), None) or next(
+            (b for b in self._awaiting_ids if b.text.strip() == (text or "").strip()), None)
+        if match:
+            self._awaiting_ids.remove(match)
+            match.set_queued(None)  # echoed when it starts running
+            match.set_message(uuid, self._rewind_from, self._fork_from)
+
+    def _cancel_queued(self, bubble) -> None:
+        """Take a queued prompt back before Claude reaches it, and put it in the composer to edit."""
+        if not (self.agent and self.running and bubble.sent_uuid):
+            return
+
+        def answered(data):
+            if isinstance(data, dict) and data.get("cancelled"):
+                if bubble in self._awaiting_ids:
+                    self._awaiting_ids.remove(bubble)
+                if bubble.get_parent() is self.feed:
+                    self.feed.remove(bubble)
+                draft = self.composer._text()
+                self.composer.buffer.set_text(bubble.text + ("\n" + draft if draft.strip() else ""))
+                self.composer.text.grab_focus()
+            else:
+                bubble.set_queued(None)
+                self._append(Notice("Claude had already started on that message.", "info"))
+
+        self.agent.request("cancel_async_message", {"message_uuid": bubble.sent_uuid}, answered,
+                           lambda error: self._append(Notice(f"Could not cancel: {error}", "warning")))
 
     def _when_running(self, action) -> bool:
         """Run `action` now, or once Claude Code has started; False if it is busy."""
@@ -875,6 +900,93 @@ class ChatView(Gtk.Box):
                 {"source": self.session_id, "at": before or "", "prefill": bubble.text})) and False)
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- /btw, /reload-plugins, /context ---------------------------------
+
+    def _side_question(self, question: str) -> None:
+        """Asked beside the conversation (side_question): Claude sees it, the transcript does not."""
+        if not question:
+            self._append(Notice("Ask with /btw followed by your question."))
+            return
+        card = SideAnswer(question)
+        self._show_empty(False)
+        self._append(card)
+
+        def ask():
+            def answered(data):
+                text = str(data.get("response") or "") if isinstance(data, dict) else ""
+                card.set_answer(text or "No answer.")
+                if text:
+                    self._btw_history.append({"question": question, "response": text})
+
+            self.agent.request("side_question", {"question": question, "history": self._btw_history[-10:]},
+                               answered, lambda error: card.set_answer(f"Could not ask: {error}"))
+
+        if self.agent and self.running:
+            ask()
+        else:
+            self._after_ready.append(ask)
+            self.restart()
+
+    def _reload_plugins(self) -> None:
+        """Plugins, skills, commands and agents without restarting Claude Code."""
+        if not (self.agent and self.running):
+            self.restart()
+            return
+
+        def done(data):
+            reported = [c for c in (data or {}).get("commands", []) if isinstance(c, dict)] if isinstance(data, dict) else []
+            if reported:
+                self._cli_commands = {str(c.get("name", "")) for c in reported}
+                self.composer.set_commands(commands.suggestions(reported))
+            self._append(Divider("Plugins reloaded"))
+
+        def failed(error):
+            busy = "busy" in error
+            self._append(Notice("Claude is working; reload plugins when it finishes." if busy
+                                else f"Could not reload plugins: {error}", "warning"))
+
+        self.agent.request("reload_plugins", {}, done, failed)
+
+    def _show_context(self) -> None:
+        """What fills the context window, like the CLI's /context."""
+        if not (self.agent and self.running):
+            self._after_ready.append(self._show_context)
+            self.restart()
+            return
+
+        def show(data):
+            if not isinstance(data, dict):
+                return
+            total, limit = int(data.get("totalTokens") or 0), int(data.get("maxTokens") or 0)
+            dialog = Adw.Dialog(title="Context", content_width=460)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=18,
+                          margin_start=18, margin_end=18)
+            head = Gtk.Label(xalign=0, wrap=True, label=f"{tokens_short(total)} of {tokens_short(limit)} tokens used"
+                             f" ({data.get('percentage', 0)}%), model {data.get('model', '')}")
+            head.add_css_class("heading")
+            box.append(head)
+            group = Adw.PreferencesGroup()
+            for category in data.get("categories") or []:
+                if not isinstance(category, dict) or not category.get("tokens"):
+                    continue
+                kind = category.get("kind")
+                suffix = {"deferred": " (loaded on demand)", "buffer": " (kept free for compaction)"}.get(kind, "")
+                row = Adw.ActionRow(title=GLib.markup_escape_text(str(category.get("name", "")) + suffix))
+                value = Gtk.Label(label=tokens_short(int(category["tokens"])))
+                value.add_css_class("numeric")
+                row.add_suffix(value)
+                if kind in ("deferred", "free", "buffer"):
+                    row.add_css_class("dim-label")
+                group.add(row)
+            box.append(group)
+            toolbar = Adw.ToolbarView()
+            toolbar.add_top_bar(Adw.HeaderBar())
+            toolbar.set_content(Gtk.ScrolledWindow(child=box, propagate_natural_height=True, max_content_height=600))
+            dialog.set_child(toolbar)
+            dialog.present(self.get_root())
+
+        self.agent.request("get_context_usage", {"detail": "full"}, show)
 
     def prefill(self, text: str) -> None:
         if text:
@@ -1266,7 +1378,10 @@ class ChatView(Gtk.Box):
                 return
         self._show_empty(False)
         bubble = UserBubble(text, [a.texture for a in attachments])
+        bubble.sent_uuid = str(uuid_module.uuid4())
         self._awaiting_ids.append(bubble)  # the CLI echoes the prompt back with its message id
+        if self.busy:
+            bubble.set_queued(self._cancel_queued)  # the CLI runs it after the current turn
         self._append(bubble)
         content = [
             {"type": "image", "source": {"type": "base64", "media_type": a.media_type, "data": base64.b64encode(a.data).decode()}}
@@ -1274,7 +1389,7 @@ class ChatView(Gtk.Box):
         ]
         if text:
             content.append({"type": "text", "text": text})
-        self.agent.send_prompt(content, self.session_id)
+        self.agent.send_prompt(content, self.session_id, bubble.sent_uuid)
         self._stick = True
         self._set_busy(True)
         self._scroll_to_end()
@@ -1292,6 +1407,14 @@ class ChatView(Gtk.Box):
             self.toggle_remote_control()
         elif name == "restart":
             self.emit("request", "restart-claude", "")
+        elif name == "btw":
+            self._side_question(argument)
+        elif name == "reload-plugins":
+            self._reload_plugins()
+        elif name == "context":
+            self._show_context()
+        elif name == "rewind":
+            self.open_rewind_picker()
         elif name == "effort":
             level = argument.lower()
             if not level:

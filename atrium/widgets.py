@@ -209,6 +209,7 @@ class UserBubble(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.END)
         self.text = text
         self.uuid: str | None = None
+        self.sent_uuid: str | None = None  # the id Atrium gave the prompt when sending it
         bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         bubble.add_css_class("user-bubble")
         if images:
@@ -221,6 +222,17 @@ class UserBubble(Gtk.Box):
             label.set_max_width_chars(70)
             bubble.append(label)
         self.append(bubble)
+        self.bubble = bubble
+        self.queued = Gtk.Box(spacing=6, halign=Gtk.Align.END, visible=False)
+        queued_label = Gtk.Label(label="Queued, sent when Claude finishes")
+        queued_label.add_css_class("meta")
+        self.cancel_button = Gtk.Button(label="Cancel and Edit")
+        self.cancel_button.add_css_class("flat")
+        self.cancel_button.add_css_class("caption")
+        self.queued.append(queued_label)
+        self.queued.append(self.cancel_button)
+        self.append(self.queued)
+        self._cancel_handler = 0
         self.actions = Gtk.Box(spacing=2, halign=Gtk.Align.END, visible=False, opacity=0)
         self.actions.add_css_class("message-actions")
         self.rewind_button = self._action("edit-undo-symbolic", "Rewind to here", "Rewind")
@@ -247,6 +259,16 @@ class UserBubble(Gtk.Box):
         if not self.actions.get_focus_child():
             self.actions.set_opacity(0)
 
+    def set_queued(self, on_cancel) -> None:
+        """on_cancel(bubble) while the prompt waits in the CLI's queue; None once it runs."""
+        if self._cancel_handler:
+            self.cancel_button.disconnect(self._cancel_handler)
+            self._cancel_handler = 0
+        if on_cancel:
+            self._cancel_handler = self.cancel_button.connect("clicked", lambda *_: on_cancel(self))
+        self.queued.set_visible(on_cancel is not None)
+        (self.bubble.add_css_class if on_cancel else self.bubble.remove_css_class)("queued")
+
     def set_message(self, uuid: str, on_rewind, on_fork) -> None:
         if self.uuid:
             return
@@ -254,6 +276,35 @@ class UserBubble(Gtk.Box):
         self.rewind_button.connect("clicked", lambda *_: on_rewind(self))
         self.fork_button.connect("clicked", lambda *_: on_fork(self))
         self.actions.set_visible(True)
+
+
+class SideAnswer(Gtk.Box):
+    """A /btw answer: shown in the chat but not part of the conversation Claude sees."""
+
+    def __init__(self, question: str):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.add_css_class("side-answer")
+        head = Gtk.Box(spacing=8)
+        title = Gtk.Label(label="Side question, not added to the conversation", xalign=0, hexpand=True)
+        title.add_css_class("caption-heading")
+        close = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Dismiss", valign=Gtk.Align.CENTER)
+        close.add_css_class("flat")
+        close.add_css_class("circular")
+        close.connect("clicked", lambda *_: self.get_parent() and self.get_parent().remove(self))
+        head.append(title)
+        head.append(close)
+        self.append(head)
+        asked = Gtk.Label(label=question, xalign=0, wrap=True, selectable=True)
+        asked.add_css_class("meta")
+        self.append(asked)
+        self.answer = MarkdownBlock("")
+        self.spinner = spinner()
+        self.append(self.spinner)
+        self.append(self.answer)
+
+    def set_answer(self, text: str) -> None:
+        self.spinner.set_visible(False)
+        self.answer.set_text(text)
 
 
 class Notice(Gtk.Box):

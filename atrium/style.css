@@ -192,3 +192,5 @@ textview.task-output, textview.task-output > text { font-size: 0.92em; }
 button.code-copy { padding: 2px 10px; min-height: 26px; font-size: 0.88em; }
 textview.md-document, textview.md-document > text { background: transparent; }
 .assistant-text textview.md-document { font-family: var(--reading-font); font-size: 1.06em; }
+.user-bubble.queued { opacity: 0.6; border-style: dashed; }
+.side-answer { background: alpha(var(--accent-bg-color), 0.08); border: 1px solid alpha(var(--accent-bg-color), 0.25); border-radius: 12px; padding: 10px 14px; }

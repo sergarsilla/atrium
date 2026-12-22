@@ -194,13 +194,17 @@ class ClaudeAgent(GObject.Object):
 
     # ---- public API -----------------------------------------------------
 
-    def send_prompt(self, content: list[dict], session_id: str) -> None:
-        self._send({
+    def send_prompt(self, content: list[dict], session_id: str, message_uuid: str | None = None) -> None:
+        """message_uuid names the message, so a prompt still waiting in the CLI's queue can be cancelled."""
+        payload = {
             "type": "user",
             "message": {"role": "user", "content": content},
             "parent_tool_use_id": None,
             "session_id": session_id,
-        })
+        }
+        if message_uuid:
+            payload["uuid"] = message_uuid
+        self._send(payload)
 
     def allow(self, request_id: str, updated_input: dict, updated_permissions: list | None = None) -> None:
         response = {"behavior": "allow", "updatedInput": updated_input}

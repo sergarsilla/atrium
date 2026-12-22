@@ -103,7 +103,7 @@ ATRIUM = {
 }
 
 # Commands the chat handles itself instead of sending them to the CLI.
-NATIVE = {"clear", "remote-control", "terminal", "exit", "restart", "effort"}
+NATIVE = {"clear", "remote-control", "terminal", "exit", "restart", "effort", "btw", "reload-plugins", "context", "rewind"}
 
 _ALIASES = {alias: name for name, (aliases, _d) in BUILTINS.items() for alias in aliases}
 

@@ -758,3 +758,34 @@ class RewindForkTests(unittest.TestCase):
         composer._on_key(None, Gdk.KEY_Escape, 0, 0)
         composer._on_key(None, Gdk.KEY_Escape, 0, 0)
         self.assertEqual(asked, [True])  # never while there is text to lose
+
+
+class QueueAndNativeCommandTests(unittest.TestCase):
+    def test_new_native_commands(self):
+        from atrium import commands
+        for name in ("btw", "reload-plugins", "context", "rewind", "checkpoint"):
+            self.assertEqual(commands.route(name, set()), "native", name)
+
+    def test_queued_bubble_cancels_and_clears(self):
+        from atrium.widgets import UserBubble
+        bubble = UserBubble("later")
+        cancelled = []
+        bubble.set_queued(lambda b: cancelled.append(b))
+        self.assertTrue(bubble.queued.get_visible())
+        bubble.cancel_button.emit("clicked")
+        self.assertEqual(cancelled, [bubble])
+        bubble.set_queued(None)
+        self.assertFalse(bubble.queued.get_visible())
+        bubble.cancel_button.emit("clicked")
+        self.assertEqual(len(cancelled), 1)
+
+    def test_replay_prefers_the_id_atrium_sent(self):
+        from atrium.widgets import UserBubble
+        view = _limit_view([])
+        view._awaiting_ids = []
+        view._rewind_from = view._fork_from = lambda b: None
+        first, second = UserBubble("same"), UserBubble("same")
+        first.sent_uuid, second.sent_uuid = "id-1", "id-2"
+        view._awaiting_ids += [first, second]
+        view._on_replayed_prompt({"isReplay": True, "uuid": "id-2", "message": {"content": "same"}})
+        self.assertEqual((first.uuid, second.uuid), (None, "id-2"))

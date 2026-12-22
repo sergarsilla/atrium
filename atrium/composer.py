@@ -132,6 +132,7 @@ class Composer(Gtk.Box):
         "remote-stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "account-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "effort-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "rewind-requested": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, cwd: str):
@@ -158,6 +159,7 @@ class Composer(Gtk.Box):
         self._history_index: int | None = None  # None: editing the draft, not a recalled prompt
         self._draft = ""
         self._recalling = False
+        self._last_escape = 0
 
         overlay = Gtk.Overlay()
         self.buffer = Gtk.TextBuffer()
@@ -483,6 +485,15 @@ class Composer(Gtk.Box):
             return True
         if keyval == Gdk.KEY_Escape and self.busy:
             self.emit("stop")
+            return True
+        if keyval == Gdk.KEY_Escape and not self._text().strip():
+            # Esc Esc in an empty composer opens Rewind, as in the CLI.
+            now = GLib.get_monotonic_time()
+            if now - self._last_escape < 800_000:
+                self._last_escape = 0
+                self.emit("rewind-requested")
+            else:
+                self._last_escape = now
             return True
         if keyval == Gdk.KEY_ISO_Left_Tab or (keyval == Gdk.KEY_Tab and shift):
             self.cycle_mode()

@@ -20,7 +20,7 @@ def _tool_results(message) -> list[tuple[str, object, bool]]:
     ]
 
 
-def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], bool, dict]:
+def load_history(path: Path, limit: int = MAX_MESSAGES, leaf: str | None = None) -> tuple[list[dict], bool, dict]:
     """Return (messages, truncated, tool results) along the active branch, oldest first.
 
     Transcripts are append-only trees: after a rewind the abandoned branch stays in
@@ -28,6 +28,8 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
     Parallel tool calls are chained one after another, but each result hangs off its
     own call, so all but the last result sit beside the main branch; results are
     therefore collected from the whole file, keyed by tool_use_id.
+
+    With `leaf`, the branch ends at that message instead (a fork made from it).
     """
     by_uuid: dict[str, dict] = {}
     results: dict[str, tuple[object, bool]] = {}
@@ -48,6 +50,7 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
                     for tool_id, content, is_error in _tool_results(record.get("message")):
                         results[tool_id] = (content, is_error)
                 by_uuid[uid] = {
+                    "uuid": uid,
                     "type": record.get("type"),
                     "parentUuid": record.get("parentUuid") or record.get("logicalParentUuid"),
                     "message": record.get("message"),
@@ -56,7 +59,6 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
                     "isMeta": record.get("isMeta"),
                     "isCompactSummary": record.get("isCompactSummary"),
                     "timestamp": record.get("timestamp"),
-                    "toolUseResult": record.get("toolUseResult"),
                 }
                 if record.get("type") in ("user", "assistant"):
                     last = uid
@@ -65,7 +67,7 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
 
     chain: list[dict] = []
     seen: set[str] = set()
-    cursor = last
+    cursor = leaf if leaf in by_uuid else last
     while cursor and cursor in by_uuid and cursor not in seen:
         seen.add(cursor)
         record = by_uuid[cursor]
@@ -75,3 +77,21 @@ def load_history(path: Path, limit: int = MAX_MESSAGES) -> tuple[list[dict], boo
     chain.reverse()
     truncated = len(chain) > limit
     return chain[-limit:], truncated, results
+
+
+def message_before(path: Path, message_uuid: str) -> str | None:
+    """The uuid of the record this message follows: where a fork "from here" resumes."""
+    try:
+        with path.open("rb") as handle:
+            for raw in handle:
+                if message_uuid.encode() not in raw:
+                    continue
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    continue
+                if record.get("uuid") == message_uuid:
+                    return record.get("parentUuid") or record.get("logicalParentUuid")
+    except OSError:
+        return None
+    return None

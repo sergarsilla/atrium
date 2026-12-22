@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import threading
@@ -48,12 +49,25 @@ def capture(timeout: float = 10.0) -> dict[str, str]:
     return env
 
 
+def cli_flags(claude: str | None, env: dict[str, str]) -> set[str]:
+    """Newer options are only passed when the installed Claude Code knows them."""
+    if not claude:
+        return set()
+    try:
+        out = subprocess.run([claude, "--help"], env=env, capture_output=True, text=True, timeout=15,
+                             stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return set(re.findall(r"(--[a-z][a-z0-9-]+)", out))
+
+
 class Environment:
     """Loads the environment in the background; callers queue work until it is ready."""
 
     def __init__(self, claude_override: str = ""):
         self.env: dict[str, str] = dict(os.environ)
         self.claude: str | None = None
+        self.cli_flags: set[str] = set()  # options the installed CLI lists in --help
         self._override = claude_override
         self._ready = False
         self._waiting: list = []
@@ -61,10 +75,13 @@ class Environment:
 
     def _load(self) -> None:
         env = capture()
-        GLib.idle_add(self._finish, env)
-
-    def _finish(self, env: dict[str, str]) -> bool:
         self.env = env
+        flags = cli_flags(self.resolve_claude(self._override), env)
+        GLib.idle_add(self._finish, env, flags)
+
+    def _finish(self, env: dict[str, str], flags: set[str]) -> bool:
+        self.env = env
+        self.cli_flags = flags
         self.claude = self.resolve_claude(self._override)
         self._ready = True
         callbacks, self._waiting = self._waiting, []
@@ -87,6 +104,9 @@ class Environment:
             callback()
         else:
             self._waiting.append(callback)
+
+    def supports(self, flag: str) -> bool:
+        return flag in self.cli_flags
 
     def envv(self) -> list[str]:
         return [f"{key}={value}" for key, value in self.env.items()]

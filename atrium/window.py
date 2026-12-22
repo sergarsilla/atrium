@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import json
 import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
@@ -455,6 +456,21 @@ class Window(Adw.ApplicationWindow):
                 self.tab_view.close_page(tab)
         elif what == "terminal":
             self.switch_view(page, arg)
+        elif what == "fork-at":
+            self.fork_at(page, json.loads(arg))
+
+    def fork_at(self, page: SessionTab, request: dict) -> None:
+        """A new tab whose chat holds the conversation up to a message, with that message waiting
+        in the composer. Forking from the first message is simply a new chat in the same folder."""
+        at = request.get("at") or None
+        title = f"Fork of {page.title}"
+        tab = self._make_page(str(uuid.uuid4()), page.cwd, title, "fork" if at else "new",
+                              request.get("source") if at else None, select=False)
+        widget = tab.get_child()
+        widget.view.fork_at = at
+        widget.view.prefill(request.get("prefill") or "")
+        self.tab_view.set_selected_page(tab)
+        widget.start()
 
     def restart_claude(self, page: SessionTab) -> None:
         if not page.needs_confirm:

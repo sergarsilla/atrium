@@ -51,6 +51,7 @@ class TerminalView(Gtk.Box):
         active = app.settings["active_account"]
         self.account_id = active if active in accounts.all_ids(app.settings) else accounts.MAIN
         self.effort: str | None = None  # carried over from the chat view
+        self.fork_at: str | None = None
         self.running = False
         self.busy = False
         self.started = False
@@ -132,6 +133,8 @@ class TerminalView(Gtk.Box):
             argv += ["--session-id", self.session_id]
         elif self.mode == "fork":
             argv += ["--resume", self.source_id, "--fork-session", "--session-id", self.session_id]
+            if self.fork_at:
+                argv += ["--resume-session-at", self.fork_at]
         else:
             argv += ["--resume", self.session_id]
         extra = self.app.settings["extra_args"].strip()
@@ -254,6 +257,9 @@ class TerminalView(Gtk.Box):
 
     def carry_state(self) -> dict:
         return {"account_id": self.account_id, "effort": self.effort}
+
+    def prefill(self, text: str) -> None:
+        self.initial_input = text
 
     def adopt_state(self, state: dict) -> None:
         if state.get("account_id") in accounts.all_ids(self.app.settings):

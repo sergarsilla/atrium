@@ -6,7 +6,7 @@ import difflib
 import json
 import os
 
-from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango
 
 from . import markdown
 
@@ -202,18 +202,58 @@ class ThinkingBlock(Gtk.Box):
 
 
 class UserBubble(Gtk.Box):
+    """A prompt you sent. Once the CLI names its message (uuid), Rewind and Fork appear
+    beneath it on hover or keyboard focus; they take no space away when hidden."""
+
     def __init__(self, text: str, images: list[Gdk.Texture] | None = None):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.END)
-        self.add_css_class("user-bubble")
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.END)
+        self.text = text
+        self.uuid: str | None = None
+        bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        bubble.add_css_class("user-bubble")
         if images:
             row = Gtk.Box(spacing=6, halign=Gtk.Align.END)
             for texture in images:
                 row.append(thumbnail(texture, 96))
-            self.append(row)
+            bubble.append(row)
         if text:
             label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
             label.set_max_width_chars(70)
-            self.append(label)
+            bubble.append(label)
+        self.append(bubble)
+        self.actions = Gtk.Box(spacing=2, halign=Gtk.Align.END, visible=False, opacity=0)
+        self.actions.add_css_class("message-actions")
+        self.rewind_button = self._action("edit-undo-symbolic", "Rewind to here", "Rewind")
+        self.fork_button = self._action("document-new-symbolic", "Fork a new chat from here", "Fork")
+        self.append(self.actions)
+        hover = Gtk.EventControllerMotion()
+        hover.connect("enter", lambda *_: self.actions.set_opacity(1))
+        hover.connect("leave", lambda *_: self._fade())
+        self.add_controller(hover)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("enter", lambda *_: self.actions.set_opacity(1))
+        focus.connect("leave", lambda *_: self._fade())
+        self.actions.add_controller(focus)
+
+    def _action(self, icon: str, tooltip: str, label: str) -> Gtk.Button:
+        content = Adw.ButtonContent(icon_name=icon, label=label)
+        button = Gtk.Button(child=content, tooltip_text=tooltip)
+        button.add_css_class("flat")
+        button.add_css_class("caption")
+        self.actions.append(button)
+        return button
+
+    def _fade(self) -> None:
+        if not self.actions.get_focus_child():
+            self.actions.set_opacity(0)
+
+    def set_message(self, uuid: str, on_rewind, on_fork) -> None:
+        if self.uuid:
+            return
+        self.uuid = uuid
+        self.rewind_button.connect("clicked", lambda *_: on_rewind(self))
+        self.fork_button.connect("clicked", lambda *_: on_fork(self))
+        self.actions.set_visible(True)
 
 
 class Notice(Gtk.Box):
@@ -463,6 +503,13 @@ class ToolCard(Gtk.Box):
         self.subagent_steps = tool_uses if tool_uses is not None else self.subagent_steps + 1
         steps = "1 step" if self.subagent_steps == 1 else f"{self.subagent_steps} steps"
         self.summary.set_label(f"{self.data.get('description', '')}, {steps}, now {description}")
+
+    def subagent_text(self, text: str) -> None:
+        """The latest thing a running subagent said, in its card's summary line."""
+        line = " ".join(text.split())
+        line = line if len(line) <= 160 else line[:159] + "…"
+        self.summary.set_label(f"{self.data.get('description', '')}: “{line}”")
+        self.summary.set_tooltip_text(text[:2000])
 
     def toggle(self) -> None:
         open_ = not self.revealer.get_reveal_child()

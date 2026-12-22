@@ -708,3 +708,53 @@ class EffortTests(unittest.TestCase):
     def test_effort_command_is_handled_in_chat(self):
         from atrium import commands
         self.assertEqual(commands.route("effort", set()), "native")
+
+
+class RewindForkTests(unittest.TestCase):
+    def test_history_carries_ids_and_can_end_at_a_fork_point(self):
+        from atrium.transcript import message_before
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.jsonl"
+            write_jsonl(path, [
+                {"uuid": "u1", "parentUuid": None, "type": "user", "message": {"role": "user", "content": "first"}},
+                {"uuid": "a1", "parentUuid": "u1", "type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ALPHA"}]}},
+                {"uuid": "u2", "parentUuid": "a1", "type": "user", "message": {"role": "user", "content": "second"}},
+                {"uuid": "a2", "parentUuid": "u2", "type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "BETA"}]}},
+            ])
+            records, _, _ = load_history(path)
+            self.assertEqual([r["uuid"] for r in records], ["u1", "a1", "u2", "a2"])
+            self.assertEqual(message_before(path, "u2"), "a1")
+            self.assertIsNone(message_before(path, "u1"))
+            forked, _, _ = load_history(path, leaf=message_before(path, "u2"))
+            self.assertEqual([r["uuid"] for r in forked], ["u1", "a1"])
+
+    def test_replayed_prompt_gives_the_bubble_its_id(self):
+        from atrium.widgets import UserBubble
+        view = _limit_view([])
+        view._awaiting_ids = []
+        view._rewind_from = view._fork_from = lambda b: None
+        bubble = UserBubble("fix it")
+        view._awaiting_ids.append(bubble)
+        self.assertFalse(bubble.actions.get_visible())
+        view._on_replayed_prompt({"type": "user", "isReplay": True, "uuid": "abc",
+                                  "message": {"role": "user", "content": "<agent-message>noise"}})
+        self.assertIsNone(bubble.uuid)
+        view._on_replayed_prompt({"type": "user", "isReplay": True, "uuid": "abc",
+                                  "message": {"role": "user", "content": [{"type": "text", "text": "fix it"}]}})
+        self.assertEqual(bubble.uuid, "abc")
+        self.assertTrue(bubble.actions.get_visible())
+        self.assertEqual(view._awaiting_ids, [])
+
+    def test_escape_twice_in_an_empty_composer_asks_for_rewind(self):
+        from atrium.composer import Composer
+        composer = Composer("/tmp")
+        asked = []
+        composer.connect("rewind-requested", lambda *_: asked.append(True))
+        composer._on_key(None, Gdk.KEY_Escape, 0, 0)
+        self.assertEqual(asked, [])
+        composer._on_key(None, Gdk.KEY_Escape, 0, 0)
+        self.assertEqual(asked, [True])
+        composer.buffer.set_text("draft")
+        composer._on_key(None, Gdk.KEY_Escape, 0, 0)
+        composer._on_key(None, Gdk.KEY_Escape, 0, 0)
+        self.assertEqual(asked, [True])  # never while there is text to lose

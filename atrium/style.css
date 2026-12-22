@@ -85,6 +85,7 @@
   margin-left: 72px;
 }
 .user-bubble label { line-height: 1.45; }
+.message-actions button { min-height: 24px; padding: 0 8px; }
 .thumb { border-radius: 10px; }
 .thumb-loading { background: alpha(currentColor, 0.08); }
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
@@ -21,7 +22,7 @@ from .taskview import TaskViewer, agent_id_from_result, find_agent_file, find_sh
 from .project_start import ProjectStart
 from .prune import KEEP_DEFAULT as PRUNE_KEEP, prune_screenshots
 from .sessions import find_transcript
-from .transcript import load_history
+from .transcript import load_history, message_before
 from .trust import chrome_default, is_trusted, project_config
 from .widgets import (
     Divider,
@@ -107,6 +108,9 @@ class ChatView(Gtk.Box):
         self._limit_notice = None
         self._limit_offered = False
         self._switch_when_idle: tuple[str, bool, bool] | None = None
+        self.fork_at: str | None = None  # a fork "from here": the message the new chat resumes at
+        self._awaiting_ids: list = []  # sent prompts whose message id the CLI has not echoed yet
+        self._after_ready: list = []
         self._effort: str | None = None  # this session's effort; None follows the settings
         self._configured_effort: str | None = None
         self._effort_levels: list[str] = []
@@ -185,6 +189,7 @@ class ChatView(Gtk.Box):
         self.composer.connect("remote-stop", lambda *_: self.toggle_remote_control())
         self.composer.connect("account-changed", lambda _c, account_id: self._on_account_picked(account_id))
         self.composer.connect("effort-changed", lambda _c, level: self.set_effort(level or None))
+        self.composer.connect("rewind-requested", lambda *_: self.open_rewind_picker())
         bottom.append(self.composer)
         self.refresh_accounts()
         prompts_file = history.history_file(app.projects_root)
@@ -282,7 +287,8 @@ class ChatView(Gtk.Box):
         if self.mode == "new":
             return ["--session-id", self.session_id]
         if self.mode == "fork":
-            return ["--resume", self.source_id, "--fork-session", "--session-id", self.session_id]
+            at = ["--resume-session-at", self.fork_at] if self.fork_at else []
+            return ["--resume", self.source_id, "--fork-session", "--session-id", self.session_id, *at]
         return ["--resume", self.session_id]
 
     def _spawn(self) -> None:
@@ -343,7 +349,11 @@ class ChatView(Gtk.Box):
                                 "in the keyring, so this session uses the main account.", "warning"))
             self.account_id = accounts.MAIN
             env = accounts.environment(self.app.environment.env, self.account_id)
+        env.setdefault("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1")  # lets Rewind restore code
         envv = [f"{key}={value}" for key, value in env.items()]
+        support = self.app.environment.supports
+        # Message ids for Rewind/Fork, and the subagents' own words for their cards.
+        extra = [flag for flag in ("--replay-user-messages", "--forward-subagent-text") if support(flag)] + extra
         self.agent = ClaudeAgent(claude, self.cwd, envv, self._session_args(), extra)
         self.agent.connect("ready", self._on_ready)
         self.agent.connect("event", self._on_event)
@@ -464,6 +474,9 @@ class ChatView(Gtk.Box):
             self.permission_mode = mode
             self.composer.set_mode(mode)
         self._refresh_meters()
+        actions, self._after_ready = self._after_ready, []
+        for action in actions:
+            action()
 
     def set_effort(self, level: str | None) -> None:
         """Effort for this session only (apply_flag_settings); settings.json is never touched."""
@@ -534,7 +547,7 @@ class ChatView(Gtk.Box):
             return
 
         def work():
-            records, truncated, results = load_history(path)
+            records, truncated, results = load_history(path, leaf=self.fork_at if self.mode == "fork" else None)
             GLib.idle_add(self._render_history, records, truncated, results)
 
         threading.Thread(target=work, daemon=True).start()
@@ -584,7 +597,10 @@ class ChatView(Gtk.Box):
                 return
             text = _clean_user_text(message.get("content"))
             if text:
-                self.feed.append(UserBubble(text))
+                bubble = UserBubble(text)
+                if record.get("uuid"):
+                    bubble.set_message(record["uuid"], self._rewind_from, self._fork_from)
+                self.feed.append(bubble)
             else:
                 self._apply_tool_results(message.get("content"), None)
         elif kind == "assistant":
@@ -618,6 +634,8 @@ class ChatView(Gtk.Box):
                 self._render_assistant_blocks(message.get("message") or {}, message, final=True)
         elif kind == "user":
             if not parent:
+                if message.get("isReplay"):
+                    self._on_replayed_prompt(message)
                 self._apply_tool_results((message.get("message") or {}).get("content"), message)
         elif kind == "result":
             self._on_result(message)
@@ -737,6 +755,166 @@ class ChatView(Gtk.Box):
                 card.offer_conversation(self._open_subagent_card)
         return card
 
+    # ---- rewind and fork -----------------------------------------------
+
+    def _on_replayed_prompt(self, message: dict) -> None:
+        """The CLI echoes each prompt it accepted with its message id (--replay-user-messages)."""
+        content = (message.get("message") or {}).get("content")
+        text = content if isinstance(content, str) else "\n".join(
+            b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+        uuid = message.get("uuid")
+        if not uuid:
+            return
+        for bubble in list(self._awaiting_ids):
+            if bubble.text.strip() == (text or "").strip():
+                self._awaiting_ids.remove(bubble)
+                bubble.set_message(uuid, self._rewind_from, self._fork_from)
+                return
+
+    def _when_running(self, action) -> bool:
+        """Run `action` now, or once Claude Code has started; False if it is busy."""
+        if self.busy:
+            self._append(Notice("Claude is still working. Stop it first (Esc), then rewind or fork.", "warning"))
+            return False
+        if self.agent and self.running:
+            action()
+        else:
+            self._after_ready.append(action)
+            self.restart()
+        return True
+
+    def _rewind_from(self, bubble) -> None:
+        def ask():
+            def preview(data):
+                files = data.get("filesChanged") if isinstance(data, dict) and data.get("canRewind") else None
+                self._ask_rewind(bubble, [str(f) for f in files or []])
+
+            self.agent.request("rewind_files", {"user_message_id": bubble.uuid, "dry_run": True}, preview,
+                               lambda _e: self._ask_rewind(bubble, []))
+
+        self._when_running(ask)
+
+    def _ask_rewind(self, bubble, files: list[str]) -> None:
+        excerpt = " ".join(bubble.text.split())
+        excerpt = excerpt if len(excerpt) <= 140 else excerpt[:139] + "…"
+        if files:
+            shown = [os.path.relpath(f, self.cwd) if f.startswith(self.cwd) else f for f in files[:8]]
+            more = f" and {len(files) - 8} more" if len(files) > 8 else ""
+            code = f"Claude's edits since then can be undone in: {', '.join(shown)}{more}."
+        else:
+            code = "Claude made no file edits since then that can be undone."
+        dialog = Adw.AlertDialog(
+            heading="Rewind to this message?",
+            body=f"“{excerpt}”\n\nThe conversation goes back to just before it and the message returns to the "
+                 f"composer. {code} Changes made by shell commands are never tracked.",
+        )
+        dialog.add_response("cancel", "Cancel")
+        if files:
+            dialog.add_response("code", "Code Only")
+        dialog.add_response("conversation", "Conversation Only")
+        if files:
+            dialog.add_response("both", "Conversation and Code")
+        default = "both" if files else "conversation"
+        dialog.set_response_appearance(default, Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response(default)
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, choice: self._do_rewind(bubble, choice))
+        dialog.present(self.get_root())
+
+    def _do_rewind(self, bubble, choice: str) -> None:
+        if choice == "cancel" or not (self.agent and self.running):
+            return
+
+        def conversation():
+            self.agent.request("rewind_conversation", {"target_message_uuid": bubble.uuid}, rewound,
+                               lambda error: self._append(Notice(f"Could not rewind: {error}", "error")))
+
+        def rewound(data):
+            if not isinstance(data, dict) or not data.get("rewound"):
+                self._append(Notice("Claude Code did not rewind the conversation.", "error"))
+                return
+            self._drop_from(bubble)
+            self.composer.buffer.set_text(str(data.get("prefillText") or bubble.text))
+            self.composer.text.grab_focus()
+            self._refresh_meters()
+
+        def files_done(data, then=None):
+            if isinstance(data, dict) and data.get("canRewind") is not False:
+                self._append(Divider("Files restored to before that message"))
+            else:
+                self._append(Notice("Claude Code could not restore the files.", "error"))
+            if then:
+                then()
+
+        if choice in ("code", "both"):
+            self.agent.request("rewind_files", {"user_message_id": bubble.uuid},
+                               lambda d: files_done(d, conversation if choice == "both" else None),
+                               lambda error: self._append(Notice(f"Could not restore the files: {error}", "error")))
+        else:
+            conversation()
+
+    def _drop_from(self, bubble) -> None:
+        """Remove a rewound message and everything after it from the chat."""
+        child = bubble
+        while child is not None:
+            following = child.get_next_sibling()
+            self.feed.remove(child)
+            child = following
+        self._turn_texts = []
+        self._awaiting_ids = [b for b in self._awaiting_ids if b.get_parent() is self.feed]
+
+    def _fork_from(self, bubble) -> None:
+        """A new chat with the conversation up to just before this message, which waits in its composer."""
+        path = find_transcript(self.session_id, self.app.projects_root)
+        if not path:
+            return
+
+        def work():
+            before = message_before(path, bubble.uuid)
+            GLib.idle_add(lambda: self.emit("request", "fork-at", json.dumps(
+                {"source": self.session_id, "at": before or "", "prefill": bubble.text})) and False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def prefill(self, text: str) -> None:
+        if text:
+            self.composer.buffer.set_text(text)
+
+    def open_rewind_picker(self) -> None:
+        """Esc Esc in an empty composer, like the CLI: choose a message to rewind to."""
+        child, bubbles = self.feed.get_first_child(), []
+        while child is not None:
+            if isinstance(child, UserBubble) and child.uuid:
+                bubbles.append(child)
+            child = child.get_next_sibling()
+        if not bubbles:
+            return
+        dialog = Adw.Dialog(title="Rewind", content_width=560, content_height=420)
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
+        listbox.add_css_class("boxed-list")
+        for bubble in reversed(bubbles):
+            text = " ".join(bubble.text.split()) or "(image)"
+            row = Adw.ActionRow(title=GLib.markup_escape_text(text[:200]), activatable=True)
+            row.set_title_lines(2)
+            row.bubble = bubble
+            listbox.append(row)
+
+        def chosen(_list, row):
+            dialog.close()
+            self._rewind_from(row.bubble)
+
+        listbox.connect("row-activated", chosen)
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        toolbar.set_content(Gtk.ScrolledWindow(child=Adw.Clamp(child=listbox, margin_top=12, margin_bottom=12,
+                                                               margin_start=12, margin_end=12)))
+        dialog.set_child(toolbar)
+        dialog.present(self.get_root())
+        first = listbox.get_row_at_index(0)
+        if first:
+            listbox.select_row(first)
+            dialog.set_focus(first)
+
     # ---- background tasks and subagents ---------------------------------
 
     def _subagents_dir(self):
@@ -821,6 +999,8 @@ class ChatView(Gtk.Box):
         for block in (message.get("message") or {}).get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 card.subagent_progress(block.get("name", ""))
+            elif isinstance(block, dict) and block.get("type") == "text" and block.get("text", "").strip():
+                card.subagent_text(block["text"])  # forwarded with --forward-subagent-text
 
     def _on_result(self, message: dict) -> None:
         self._set_busy(False)
@@ -1085,7 +1265,9 @@ class ChatView(Gtk.Box):
             if not self.agent:
                 return
         self._show_empty(False)
-        self._append(UserBubble(text, [a.texture for a in attachments]))
+        bubble = UserBubble(text, [a.texture for a in attachments])
+        self._awaiting_ids.append(bubble)  # the CLI echoes the prompt back with its message id
+        self._append(bubble)
         content = [
             {"type": "image", "source": {"type": "base64", "media_type": a.media_type, "data": base64.b64encode(a.data).decode()}}
             for a in attachments

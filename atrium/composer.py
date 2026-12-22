@@ -104,6 +104,7 @@ class Composer(Gtk.Box):
         "model-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "mcp-opened": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "remote-stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "account-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
     def __init__(self, cwd: str):
@@ -239,6 +240,14 @@ class Composer(Gtk.Box):
         bar.append(self.remote_button)
         bar.append(self.mcp_button)
 
+        # Only shown when there is more than one account.
+        self.account_ids: list[str] = []
+        self.account_list = Gtk.StringList.new([])
+        self.account_drop = Gtk.DropDown(model=self.account_list, tooltip_text="Account for this chat", visible=False)
+        self.account_drop.add_css_class("flat")
+        self.account_drop.connect("notify::selected", self._on_account_selected)
+        bar.append(self.account_drop)
+
         self.model_list = Gtk.StringList.new(["Model"])
         self.model_drop = Gtk.DropDown(model=self.model_list, tooltip_text="Model")
         self.model_drop.add_css_class("flat")
@@ -286,6 +295,20 @@ class Composer(Gtk.Box):
         if 0 <= index < len(self.models) and self.models[index].get("resolvedModel") == resolved:
             return
         self.set_models(self.models, resolved)
+
+    def set_accounts(self, items: list[tuple[str, str]], current: str) -> None:
+        self._syncing = True
+        self.account_ids = [i for i, _ in items]
+        self.account_list.splice(0, self.account_list.get_n_items(), [name for _, name in items])
+        if current in self.account_ids:
+            self.account_drop.set_selected(self.account_ids.index(current))
+        self.account_drop.set_visible(len(items) > 1)
+        self._syncing = False
+
+    def _on_account_selected(self, *_):
+        index = self.account_drop.get_selected()
+        if not self._syncing and 0 <= index < len(self.account_ids):
+            self.emit("account-changed", self.account_ids[index])
 
     def set_mode(self, mode: str) -> None:
         index = next((i for i, (value, _) in enumerate(PERMISSION_MODES) if value == mode), None)

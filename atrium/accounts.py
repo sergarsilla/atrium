@@ -10,7 +10,10 @@ claude.ai connectors; that is a limit of the CLI, not of Atrium.
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import threading
 import time
 import uuid
 
@@ -47,8 +50,38 @@ def listed(settings) -> list[dict]:
 
 def name_of(settings, account_id: str) -> str:
     if account_id == MAIN:
-        return "Main account"
+        return settings["main_account_name"] or "Main account"
     return next((a["name"] for a in listed(settings) if a["id"] == account_id), "Unknown account")
+
+
+def rename(settings, account_id: str, name: str) -> None:
+    name = " ".join(name.split())[:60]
+    if account_id == MAIN:
+        settings["main_account_name"] = name
+        return
+    if not name:
+        return
+    settings["accounts"] = [dict(a, name=name) if a["id"] == account_id else a for a in listed(settings)]
+
+
+def main_identity(claude: str | None, env: dict[str, str], done) -> None:
+    """done("email · Pro") for the CLI's own login, read with `claude auth status` in a thread.
+    Token accounts cannot be identified: their tokens may not read the profile."""
+    def work():
+        text = ""
+        if claude:
+            clean = {k: v for k, v in env.items() if k != TOKEN_VAR}
+            try:
+                out = subprocess.run([claude, "auth", "status", "--json"], env=clean, capture_output=True,
+                                     text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
+                data = json.loads(out)
+                parts = [data.get("email") or "", str(data.get("subscriptionType") or "").capitalize()]
+                text = " · ".join(p for p in parts if p)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                text = ""
+        GLib.idle_add(lambda: done(text) and False)
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 def all_ids(settings) -> list[str]:

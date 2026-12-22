@@ -91,7 +91,6 @@ class PreferencesDialog(Adw.PreferencesDialog):
         args_row.connect("apply", lambda row: self._set("extra_args", row.get_text().strip()))
         sessions.add(args_row)
 
-        self.account_group = None
         self._build_accounts(page)
 
         behaviour = Adw.PreferencesGroup(title="Behaviour")
@@ -123,45 +122,69 @@ class PreferencesDialog(Adw.PreferencesDialog):
     def _build_accounts(self, page) -> None:
         group = Adw.PreferencesGroup(
             title="Accounts",
-            description="Continue on another Claude subscription when one reaches its usage limit. History, "
-            "settings and MCP servers are shared. Extra accounts sign in with a long-lived token, which "
-            "Claude Code does not allow for Remote Control or claude.ai connectors.",
+            description="Continue on another Claude subscription when one reaches its usage limit, or pick "
+            "the account per chat in the composer. History, settings and MCP servers are shared. Extra "
+            "accounts sign in with a long-lived token, which Claude Code does not allow for Remote Control "
+            "or claude.ai connectors, and which cannot tell Atrium whose it is: name them yourself.",
         )
-        if self.account_group:
-            page.remove(self.account_group)
         self.account_group = group
-        self._accounts_page = page
+        self._account_rows: list[Gtk.Widget] = []
         page.add(group)
         if not accounts.supported():
             group.add(Adw.ActionRow(title="Unavailable", subtitle="Install libsecret's GObject bindings "
                                     "(gir1.2-secret-1 on Debian, libsecret on Arch) to store account tokens."))
             return
+        self._fill_accounts()
+
+    def _fill_accounts(self) -> None:
+        """Rows are rebuilt inside the same group, so it keeps its place on the page."""
+        group = self.account_group
+        for row in self._account_rows:
+            group.remove(row)
+        self._account_rows = []
         settings = self.app.settings
-        ids = accounts.all_ids(settings)
-        names = [accounts.name_of(settings, i) for i in ids]
-        active = Adw.ComboRow(title="New sessions use", model=Gtk.StringList.new(names),
-                              subtitle="Open sessions keep their account until they restart or switch")
-        active.set_selected(ids.index(settings["active_account"]) if settings["active_account"] in ids else 0)
-        active.connect("notify::selected", lambda row, _p: self._set("active_account", ids[row.get_selected()]))
-        group.add(active)
-        main = Adw.ActionRow(title="Main account", subtitle="The account Claude Code is logged in with (claude auth login)")
-        group.add(main)
+
+        def add(row):
+            group.add(row)
+            self._account_rows.append(row)
+
+        main = Adw.EntryRow(title="Main account · claude auth login", text=accounts.name_of(settings, accounts.MAIN),
+                            show_apply_button=True)
+        main.connect("apply", lambda row: self._rename(accounts.MAIN, row.get_text()))
+        add(main)
+
+        def identity(text):
+            if text:
+                main.set_title(f"Main account · {text}")
+
+        accounts.main_identity(self.app.environment.claude, self.app.environment.env, identity)
         for account in accounts.listed(settings):
-            row = Adw.ActionRow(title=account["name"], subtitle="Token in the keyring")
+            row = Adw.EntryRow(title="Extra account · token in the keyring", text=account["name"], show_apply_button=True)
+            row.connect("apply", lambda r, account_id=account["id"]: self._rename(account_id, r.get_text()))
             remove = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Remove {account['name']}")
             remove.add_css_class("flat")
             remove.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {account['name']}"])
             remove.connect("clicked", lambda _b, account_id=account["id"]: self._remove_account(account_id))
             row.add_suffix(remove)
-            group.add(row)
-        add = Adw.ButtonRow(title="Add Account…", start_icon_name="list-add-symbolic")
-        add.connect("activated", lambda *_: AddAccountDialog(self.app, self._accounts_changed).present(self))
-        group.add(add)
-        auto = Adw.SwitchRow(title="Switch without asking", subtitle="When a limit is reached, move the session "
+            add(row)
+        new = Adw.ButtonRow(title="Add Account…", start_icon_name="list-add-symbolic")
+        new.connect("activated", lambda *_: AddAccountDialog(self.app, self._accounts_changed).present(self))
+        add(new)
+        ids = accounts.all_ids(settings)
+        active = Adw.ComboRow(title="New chats use", model=Gtk.StringList.new([accounts.name_of(settings, i) for i in ids]),
+                              subtitle="Open chats keep theirs; switch one from its composer")
+        active.set_selected(ids.index(settings["active_account"]) if settings["active_account"] in ids else 0)
+        active.connect("notify::selected", lambda row, _p: self._set("active_account", ids[row.get_selected()]))
+        add(active)
+        auto = Adw.SwitchRow(title="Switch without asking", subtitle="When a limit is reached, move the chat "
                              "to the next account that has usage left and continue",
                              active=bool(settings["auto_switch_account"]))
         auto.connect("notify::active", lambda r, _p: self._set("auto_switch_account", r.get_active()))
-        group.add(auto)
+        add(auto)
+
+    def _rename(self, account_id: str, name: str) -> None:
+        accounts.rename(self.app.settings, account_id, name)
+        self._accounts_changed()
 
     def _remove_account(self, account_id: str) -> None:
         accounts.remove(self.app.settings, account_id)
@@ -169,7 +192,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _accounts_changed(self) -> None:
         self.app.apply_settings()
-        self._build_accounts(self._accounts_page)
+        self.app.accounts_changed()
+        self._fill_accounts()
 
     def _switch(self, group, key: str, title: str, subtitle: str) -> None:
         row = Adw.SwitchRow(title=title, subtitle=subtitle, active=bool(self.app.settings[key]))
@@ -238,28 +262,29 @@ class AddAccountDialog(Adw.Dialog):
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12,
                       margin_start=12, margin_end=12)
-        intro = Gtk.Label(xalign=0, wrap=True, label="Sign in with the other account in the browser that opens. "
-                          "Claude Code then prints a token here, which Atrium keeps in your keyring. "
-                          "If the browser is already signed in to your main account, sign out there first.")
-        box.append(intro)
-        self.terminal = Vte.Terminal(vexpand=True, font_scale=0.85, scrollback_lines=2000)
-        self.terminal.connect("contents-changed", self._on_contents)
-        self.terminal.connect("child-exited", lambda *_: self._on_contents(self.terminal))
-        frame = Gtk.Frame(child=self.terminal)
-        box.append(frame)
         fields = Adw.PreferencesGroup()
-        self.name_row = Adw.EntryRow(title="Name", text=f"Account {len(accounts.listed(app.settings)) + 2}")
+        self.name_row = Adw.EntryRow(title="Name for this account, e.g. its email or “Work”")
         self.name_row.connect("changed", lambda *_: self._validate())
+        self.name_row.connect("entry-activated", lambda *_: self.add_button.get_sensitive() and self._on_add(None))
         self.token_row = Adw.PasswordEntryRow(title="Token (filled in automatically, or paste it)")
         self.token_row.connect("changed", lambda *_: self._validate())
         fields.add(self.name_row)
         fields.add(self.token_row)
         box.append(fields)
+        self.status = Gtk.Label(xalign=0, wrap=True, label="Sign in with the other account in the browser that "
+                                "opens. If that browser is signed in to your main account, sign out there first. "
+                                "Claude Code then prints a token below and Atrium keeps it in your keyring.")
+        box.append(self.status)
         self.error = Gtk.Label(xalign=0, wrap=True, visible=False)
         self.error.add_css_class("error")
         box.append(self.error)
+        self.terminal = Vte.Terminal(vexpand=True, font_scale=0.85, scrollback_lines=2000)
+        self.terminal.connect("contents-changed", self._on_contents)
+        self.terminal.connect("child-exited", lambda *_: self._on_contents(self.terminal))
+        box.append(Gtk.Frame(child=self.terminal))
         toolbar.set_content(box)
         self.set_child(toolbar)
+        self.set_focus(self.name_row)
         self._spawn()
 
     def _spawn(self) -> None:
@@ -285,6 +310,8 @@ class AddAccountDialog(Adw.Dialog):
         token = accounts.find_token(terminal.get_text_format(Vte.Format.TEXT) or "")
         if token:
             self.token_row.set_text(token)
+            self.status.set_label("Token received. Give the account a name and press Add."
+                                  if not self.name_row.get_text().strip() else "Token received. Press Add.")
 
     def _validate(self) -> None:
         token = self.token_row.get_text().strip()

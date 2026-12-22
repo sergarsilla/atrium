@@ -106,7 +106,7 @@ class ChatView(Gtk.Box):
         self._prompt_queue: list[dict] = []
         self._limit_notice = None
         self._limit_offered = False
-        self._switch_when_idle: str | None = None
+        self._switch_when_idle: tuple[str, bool, bool] | None = None
         self._continue_after_start = False
         active = app.settings["active_account"]
         self.account_id = active if active in accounts.all_ids(app.settings) else accounts.MAIN
@@ -179,7 +179,9 @@ class ChatView(Gtk.Box):
         self.composer.connect("model-changed", lambda _c, model: self._model_changed(model))
         self.composer.connect("mcp-opened", lambda _c, popover: self._show_mcp(popover))
         self.composer.connect("remote-stop", lambda *_: self.toggle_remote_control())
+        self.composer.connect("account-changed", lambda _c, account_id: self._on_account_picked(account_id))
         bottom.append(self.composer)
+        self.refresh_accounts()
         prompts_file = history.history_file(app.projects_root)
         threading.Thread(target=lambda: GLib.idle_add(self.composer.set_history, history.load(prompts_file, cwd)),
                          daemon=True).start()
@@ -784,7 +786,7 @@ class ChatView(Gtk.Box):
             self._limit_reached(None, "usage limit")
         if self._switch_when_idle:
             target, self._switch_when_idle = self._switch_when_idle, None
-            self.switch_account(target)
+            self.switch_account(*target)
 
     # ---- usage limits ---------------------------------------------------
 
@@ -858,24 +860,37 @@ class ChatView(Gtk.Box):
         else:
             notice.set_actions([(f"Continue with {accounts.name_of(settings, target)}", lambda: self._request_switch(target))])
 
-    def _request_switch(self, account_id: str) -> None:
+    def _request_switch(self, account_id: str, resume: bool = True, make_default: bool = True) -> None:
         if self._limit_notice is not None:
             self._limit_notice.set_actions([])
         if self.busy:
-            self._switch_when_idle = account_id  # the CLI is still closing the turn; _on_result picks it up
+            # The turn is still running (or the CLI is closing it); _on_result switches afterwards.
+            self._switch_when_idle = (account_id, resume, make_default)
+            self._append(Divider(f"Switching to {accounts.name_of(self.app.settings, account_id)} when this turn ends"))
         else:
-            self.switch_account(account_id)
+            self.switch_account(account_id, resume, make_default)
 
-    def switch_account(self, account_id: str, resume: bool = True) -> None:
-        """Restart Claude Code on another account and pick the conversation up where it stopped."""
+    def switch_account(self, account_id: str, resume: bool = True, make_default: bool = True) -> None:
+        """Restart Claude Code on another account; after a limit, pick the conversation up where it stopped."""
         settings = self.app.settings
         self.account_id = account_id
-        settings["active_account"] = account_id  # the exhausted account would only fail for new sessions too
-        self.app.apply_settings()
+        if make_default:  # an exhausted account would only fail for new chats too
+            settings["active_account"] = account_id
+            self.app.apply_settings()
         self._limit_offered = False
+        self.refresh_accounts()
         self._append(Divider(f"Switched to {accounts.name_of(settings, account_id)}"))
         self._continue_after_start = resume
-        self.restart_process()
+        if self.running or self.agent:
+            self.restart_process()
+
+    def refresh_accounts(self) -> None:
+        settings = self.app.settings
+        self.composer.set_accounts([(i, accounts.name_of(settings, i)) for i in accounts.all_ids(settings)], self.account_id)
+
+    def _on_account_picked(self, account_id: str) -> None:
+        if account_id != self.account_id:
+            self._request_switch(account_id, resume=False, make_default=False)
 
     # ---- meters and MCP ------------------------------------------------
 

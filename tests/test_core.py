@@ -258,7 +258,8 @@ class RateLimitTests(unittest.TestCase):
         button.emit("clicked")
         self.assertEqual(view.switched, [])  # waits for the turn to end
         view._switch_when_idle, target = None, view._switch_when_idle
-        view.switch_account(target)
+        self.assertEqual(target, ("work", True, True))
+        view.switch_account(*target)
         self.assertEqual(view.switched, ["restart"])
         self.assertEqual((view.account_id, view.app.settings["active_account"]), ("work", "work"))
         self.assertTrue(view._continue_after_start)
@@ -270,8 +271,10 @@ def _limit_view(extra_accounts):
     from atrium.chat import ChatView
 
     class FakeApp:
-        settings = {"accounts": extra_accounts, "active_account": "", "auto_switch_account": False}
-        limits = Limits()
+        def __init__(self):
+            self.settings = {"accounts": list(extra_accounts), "active_account": "", "auto_switch_account": False,
+                             "main_account_name": ""}
+            self.limits = Limits()
 
         def apply_settings(self):
             pass
@@ -287,6 +290,11 @@ def _limit_view(extra_accounts):
     view.account_id = ""
     view.busy = False
     view.switched = []
+    from atrium.composer import Composer
+    view.composer = Composer("/tmp")
+    view.composer.connect("account-changed", lambda _c, account_id: view._on_account_picked(account_id))
+    view.agent = object()
+    view.running = True
     view.restart_process = lambda: view.switched.append("restart")
     view._show_empty = lambda show: None
     view._turn_texts = []
@@ -654,3 +662,28 @@ class ImageTests(unittest.TestCase):
         path.write_text("nope")
         with self.assertRaises(GLib.Error):
             images.prepare_file(str(path))
+
+
+class AccountPickerTests(unittest.TestCase):
+    def test_picker_switches_this_chat_only_and_names_are_editable(self):
+        from atrium import accounts
+        view = _limit_view([{"id": "work", "name": "Work"}])
+        view.refresh_accounts()
+        drop = view.composer.account_drop
+        self.assertTrue(drop.get_visible())
+        self.assertEqual([view.composer.account_list.get_string(i) for i in range(2)], ["Main account", "Work"])
+        drop.set_selected(1)
+        self.assertEqual(view.switched, ["restart"])
+        self.assertEqual(view.account_id, "work")
+        self.assertEqual(view.app.settings["active_account"], "")  # a manual pick is not the new default
+        self.assertFalse(view._continue_after_start)  # and Claude is not told to continue
+        accounts.rename(view.app.settings, "work", "  Personal   Max ")
+        accounts.rename(view.app.settings, accounts.MAIN, "Company")
+        self.assertEqual((accounts.name_of(view.app.settings, "work"), accounts.name_of(view.app.settings, "")), ("Personal Max", "Company"))
+        accounts.rename(view.app.settings, "work", "")  # an extra account never loses its name
+        self.assertEqual(accounts.name_of(view.app.settings, "work"), "Personal Max")
+
+    def test_single_account_hides_the_picker(self):
+        view = _limit_view([])
+        view.refresh_accounts()
+        self.assertFalse(view.composer.account_drop.get_visible())

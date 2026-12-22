@@ -31,6 +31,7 @@ DEFAULT_SETTINGS = {
     "chrome": "auto",
     "prune_screenshots": True,
     "accounts": [],
+    "main_account_name": "",
     "active_account": "",
     "auto_switch_account": False,
 }

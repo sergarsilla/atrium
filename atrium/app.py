@@ -99,6 +99,15 @@ class Application(Adw.Application):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
+    def accounts_changed(self) -> None:
+        """Names or the list changed in Preferences: refresh every chat's account picker."""
+        if not self.window:
+            return
+        for tab in self.window.pages.values():
+            view = tab.get_child().view
+            if hasattr(view, "refresh_accounts"):
+                view.refresh_accounts()
+
     def update_usage(self, data: dict, account: str = "") -> None:
         if self.window:
             self.window.sidebar.set_usage(data, account)

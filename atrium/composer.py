@@ -52,6 +52,32 @@ def _base(value: str) -> str:
     return value.split("[", 1)[0]
 
 
+EFFORT_LABELS = {"low": "Low effort", "medium": "Medium effort", "high": "High effort",
+                 "xhigh": "Extra high effort", "max": "Max effort"}
+
+
+def compact(drop: Gtk.DropDown, max_chars: int) -> Gtk.DropDown:
+    """The button shows an ellipsized label so the composer bar can shrink; the popup list keeps
+    the full text."""
+    def setup(_factory, item):
+        item.set_child(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=max_chars, width_chars=3))
+
+    def bind(_factory, item):
+        text = item.get_item().get_string()
+        item.get_child().set_label(text)
+        item.get_child().set_tooltip_text(text)
+
+    factory = Gtk.SignalListItemFactory()
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+    full = Gtk.SignalListItemFactory()
+    full.connect("setup", lambda _f, item: item.set_child(Gtk.Label(xalign=0)))
+    full.connect("bind", lambda _f, item: item.get_child().set_label(item.get_item().get_string()))
+    drop.set_factory(factory)
+    drop.set_list_factory(full)
+    return drop
+
+
 def pick_models(models: list[dict], current: str | None) -> list[dict]:
     """The CLI's model list, plus the configured value when it is a variant such as
     'opus[1m]' that the list lacks, so choosing it again keeps the variant."""
@@ -105,6 +131,7 @@ class Composer(Gtk.Box):
         "mcp-opened": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "remote-stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "account-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "effort-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
     def __init__(self, cwd: str):
@@ -180,7 +207,7 @@ class Composer(Gtk.Box):
         self.mode_drop = Gtk.DropDown(model=self.mode_list, tooltip_text="Permission mode (Shift+Tab)")
         self.mode_drop.add_css_class("flat")
         self.mode_drop.connect("notify::selected", self._on_mode_selected)
-        bar.append(self.mode_drop)
+        bar.append(compact(self.mode_drop, 14))
 
         bar.append(Gtk.Box(hexpand=True))
 
@@ -246,14 +273,22 @@ class Composer(Gtk.Box):
         self.account_drop = Gtk.DropDown(model=self.account_list, tooltip_text="Account for this chat", visible=False)
         self.account_drop.add_css_class("flat")
         self.account_drop.connect("notify::selected", self._on_account_selected)
-        bar.append(self.account_drop)
+        bar.append(compact(self.account_drop, 14))
 
         self.model_list = Gtk.StringList.new(["Model"])
         self.model_drop = Gtk.DropDown(model=self.model_list, tooltip_text="Model")
         self.model_drop.add_css_class("flat")
         self.model_drop.set_sensitive(False)
         self.model_drop.connect("notify::selected", self._on_model_selected)
-        bar.append(self.model_drop)
+        bar.append(compact(self.model_drop, 20))
+
+        # Reasoning effort for this session; "" follows the configured level.
+        self.effort_values: list[str] = []
+        self.effort_list = Gtk.StringList.new([])
+        self.effort_drop = Gtk.DropDown(model=self.effort_list, tooltip_text="Effort: how hard Claude thinks (/effort)", visible=False)
+        self.effort_drop.add_css_class("flat")
+        self.effort_drop.connect("notify::selected", self._on_effort_selected)
+        bar.append(compact(self.effort_drop, 18))
 
         self.send = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Send (Enter)")
         self.send.add_css_class("suggested-action")
@@ -399,6 +434,21 @@ class Composer(Gtk.Box):
     def _on_mode_selected(self, *_):
         if not self._syncing:
             self.emit("mode-changed", PERMISSION_MODES[self.mode_drop.get_selected()][0])
+
+    def set_effort(self, levels: list[str], configured: str | None, override: str | None) -> None:
+        """levels: what the model supports; configured: the settings' level; override: this session's."""
+        self._syncing = True
+        default = f"Default · {EFFORT_LABELS.get(configured, configured)}" if configured else "Default effort"
+        self.effort_values = [""] + list(levels)
+        self.effort_list.splice(0, self.effort_list.get_n_items(), [default] + [EFFORT_LABELS.get(l, l) for l in levels])
+        self.effort_drop.set_selected(self.effort_values.index(override) if override in self.effort_values else 0)
+        self.effort_drop.set_visible(bool(levels))
+        self._syncing = False
+
+    def _on_effort_selected(self, *_):
+        index = self.effort_drop.get_selected()
+        if not self._syncing and 0 <= index < len(self.effort_values):
+            self.emit("effort-changed", self.effort_values[index])
 
     def _on_model_selected(self, *_):
         index = self.model_drop.get_selected()

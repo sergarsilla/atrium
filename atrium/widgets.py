@@ -173,16 +173,30 @@ class ThinkingBlock(Gtk.Box):
         self.label.add_css_class("thinking-text")
         self.label.set_text(text)
         self.expander.set_child(self.label)
+        self.expander.connect("notify::expanded", lambda *_: self._sync())
         self.append(self.expander)
+        self._pending = 0
 
     def append_text(self, delta: str) -> None:
+        """Long thinking re-wraps the whole label on each update, so only a visible label is
+        updated, at most every RENDER_THROTTLE_MS."""
         self.text += delta
-        self.label.set_text(self.text)
+        if self.expander.get_expanded() and not self._pending:
+            self._pending = GLib.timeout_add(RENDER_THROTTLE_MS * 2, self._sync)
+
+    def _sync(self) -> bool:
+        self._pending = 0
+        if self.expander.get_expanded() and self.label.get_text() != self.text:
+            self.label.set_text(self.text)
+        return GLib.SOURCE_REMOVE
 
     def finish(self, text: str | None = None) -> None:
         if text is not None:
             self.text = text
-            self.label.set_text(text)
+        if self._pending:
+            GLib.source_remove(self._pending)
+            self._pending = 0
+        self.label.set_text(self.text)
         self.expander.set_label("Thought process")
         self.set_visible(bool(self.text.strip()))
 

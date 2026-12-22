@@ -468,15 +468,16 @@ class Window(Adw.ApplicationWindow):
         )
 
     def switch_view(self, page: SessionTab, initial_input: str = "") -> None:
-        if not page.needs_confirm:
+        tasks = page.view.running_tasks if page.view else 0
+        if not page.needs_confirm and not tasks:
             page.switch_view(initial_input)
             return
-        self._confirm(
-            "Stop the current turn?",
-            "Claude is still working in this tab. Switching views stops the turn; the conversation is kept.",
-            "Stop and Switch",
-            lambda: page.switch_view(initial_input),
-        )
+        body = "Claude is still working in this tab. Switching views stops the turn; the conversation is kept."
+        if tasks:
+            body = (f"{tasks} background task{'s' if tasks != 1 else ''} (shells or agents) "
+                    f"{'are' if tasks != 1 else 'is'} running in this tab. Switching views restarts Claude Code "
+                    "and stops them; the conversation is kept.")
+        self._confirm("Stop and switch views?", body, "Stop and Switch", lambda: page.switch_view(initial_input))
 
     def _confirm(self, heading: str, body: str, action: str, callback) -> None:
         dialog = Adw.AlertDialog(heading=heading, body=body)

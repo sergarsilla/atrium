@@ -133,12 +133,14 @@ class SessionTab(Gtk.Box):
             return
         target = "terminal" if self.view.kind == "chat" else "chat"
         sid, cwd, title = self.view.session_id, self.view.cwd, self.view.title
+        state = self.view.carry_state()  # account, effort and an unsent draft go along
 
         def rebuild():
             mode = "resume" if find_transcript(sid, self.app.projects_root) else "new"
             self._build(target, sid, cwd, title, mode, None)
             if initial_input and target == "terminal":
                 self.view.initial_input = initial_input
+            self.view.adopt_state(state)
             self._switching = False
             self.view.start()
             self.view.focus()
@@ -149,6 +151,7 @@ class SessionTab(Gtk.Box):
             return
         self._switching = True
         view = self.view
+        view.set_sensitive(False)  # nothing typed now could reach the dying process
 
         def on_changed(*_):
             if not view.running:

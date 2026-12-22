@@ -9,6 +9,7 @@ import signal
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, Vte
 
+from . import accounts
 from .markdown import is_safe_link
 from .palette import palette_for
 from .sessions import find_transcript
@@ -47,6 +48,9 @@ class TerminalView(Gtk.Box):
         self.mode = mode  # "new", "resume" or "fork"
         self.pid: int | None = None
         self.initial_input = ""  # typed into the CLI once it is ready, e.g. a /command from the chat
+        active = app.settings["active_account"]
+        self.account_id = active if active in accounts.all_ids(app.settings) else accounts.MAIN
+        self.effort: str | None = None  # carried over from the chat view
         self.running = False
         self.busy = False
         self.started = False
@@ -133,6 +137,8 @@ class TerminalView(Gtk.Box):
         extra = self.app.settings["extra_args"].strip()
         if extra:
             argv += shlex.split(extra)  # ValueError is handled by the caller
+        if self.effort and "--effort" not in argv:
+            argv += ["--effort", self.effort]
         return argv
 
     def _spawn(self) -> None:
@@ -148,12 +154,16 @@ class TerminalView(Gtk.Box):
         except ValueError:
             self._show_error("The extra arguments in Preferences have unbalanced quotes.", "Retry")
             return
+        env = accounts.environment(self.app.environment.env, self.account_id)
+        if env is None:  # the account's token is gone from the keyring
+            self.account_id = accounts.MAIN
+            env = accounts.environment(self.app.environment.env, self.account_id)
         self.banner.set_revealed(False)
         self.terminal.spawn_async(
             Vte.PtyFlags.DEFAULT,
             self.cwd,
             argv,
-            self.app.environment.envv(),
+            [f"{key}={value}" for key, value in env.items()],
             GLib.SpawnFlags.DEFAULT,
             None,
             None,
@@ -216,15 +226,41 @@ class TerminalView(Gtk.Box):
         if not self.running:
             self.restart()
             return
-        self._restart_pending = True
         self.terminate()
+        self._restart_pending = True
 
     def terminate(self) -> None:
-        if self.pid:
-            try:
-                os.kill(self.pid, signal.SIGHUP)
-            except ProcessLookupError:
-                pass
+        """SIGHUP like closing a terminal, then SIGTERM and SIGKILL if Claude Code hangs on."""
+        self._restart_pending = False
+        pid = self.pid
+        if not pid:
+            return
+        self._signal(pid, signal.SIGHUP)
+
+        def escalate(sig):
+            if self.running and self.pid == pid:
+                self._signal(pid, sig)
+            return False
+
+        GLib.timeout_add(3000, escalate, signal.SIGTERM)
+        GLib.timeout_add(6000, escalate, signal.SIGKILL)
+
+    @staticmethod
+    def _signal(pid: int, sig) -> None:
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def carry_state(self) -> dict:
+        return {"account_id": self.account_id, "effort": self.effort}
+
+    def adopt_state(self, state: dict) -> None:
+        if state.get("account_id") in accounts.all_ids(self.app.settings):
+            self.account_id = state["account_id"]
+        self.effort = state.get("effort") or None
+        if state.get("draft") and not self.initial_input:
+            self.initial_input = state["draft"]
 
     def _show_error(self, message: str, button: str | None) -> None:
         self.banner.set_title(message)

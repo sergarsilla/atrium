@@ -687,3 +687,24 @@ class AccountPickerTests(unittest.TestCase):
         view = _limit_view([])
         view.refresh_accounts()
         self.assertFalse(view.composer.account_drop.get_visible())
+
+
+class EffortTests(unittest.TestCase):
+    def test_effort_picker_defaults_to_the_applied_level(self):
+        from atrium.composer import Composer
+        composer = Composer("/tmp")
+        seen = []
+        composer.connect("effort-changed", lambda _c, level: seen.append(level))
+        composer.set_effort(["low", "medium", "high", "xhigh", "max"], "medium", None)
+        labels = [composer.effort_list.get_string(i) for i in range(composer.effort_list.get_n_items())]
+        self.assertEqual(labels[0], "Default · Medium effort")
+        self.assertEqual(composer.effort_drop.get_selected(), 0)
+        self.assertEqual(seen, [])  # syncing the picker never sends a change
+        composer.effort_drop.set_selected(5)
+        self.assertEqual(seen, ["max"])
+        composer.effort_drop.set_selected(0)
+        self.assertEqual(seen, ["max", ""])
+
+    def test_effort_command_is_handled_in_chat(self):
+        from atrium import commands
+        self.assertEqual(commands.route("effort", set()), "native")

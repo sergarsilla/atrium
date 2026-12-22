@@ -18,7 +18,8 @@ PROTOCOL_ARGS = [
     "--include-partial-messages",
     "--permission-prompt-tool=stdio",
 ]
-STOP_GRACE_MS = 3000
+STOP_GRACE_MS = 500
+KILL_AFTER_MS = 5000
 STDERR_KEEP = 40
 
 
@@ -77,12 +78,15 @@ class ClaudeAgent(GObject.Object):
             pass
         process = self.process
 
-        def force():
+        def force(sig):
             if self.running and process is self.process:
-                process.send_signal(15)
+                process.send_signal(sig)
             return GLib.SOURCE_REMOVE
 
-        GLib.timeout_add(STOP_GRACE_MS, force)
+        # The CLI does not exit on end of input alone; SIGTERM is its orderly shutdown
+        # (the transcript is written as it goes), SIGKILL only if it hangs.
+        GLib.timeout_add(STOP_GRACE_MS, force, 15)
+        GLib.timeout_add(KILL_AFTER_MS, force, 9)
 
     def _on_exit(self, process, result) -> None:
         try:

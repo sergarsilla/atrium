@@ -107,6 +107,10 @@ class ChatView(Gtk.Box):
         self._limit_notice = None
         self._limit_offered = False
         self._switch_when_idle: tuple[str, bool, bool] | None = None
+        self._effort: str | None = None  # this session's effort; None follows the settings
+        self._configured_effort: str | None = None
+        self._effort_levels: list[str] = []
+        self._effort_inflight = False
         self._continue_after_start = False
         active = app.settings["active_account"]
         self.account_id = active if active in accounts.all_ids(app.settings) else accounts.MAIN
@@ -180,6 +184,7 @@ class ChatView(Gtk.Box):
         self.composer.connect("mcp-opened", lambda _c, popover: self._show_mcp(popover))
         self.composer.connect("remote-stop", lambda *_: self.toggle_remote_control())
         self.composer.connect("account-changed", lambda _c, account_id: self._on_account_picked(account_id))
+        self.composer.connect("effort-changed", lambda _c, level: self.set_effort(level or None))
         bottom.append(self.composer)
         self.refresh_accounts()
         prompts_file = history.history_file(app.projects_root)
@@ -219,8 +224,27 @@ class ChatView(Gtk.Box):
 
     def terminate(self) -> None:
         self._terminated = True
+        self._restart_pending = False  # a stop for a view switch must not respawn the process
+        self._continue_after_start = False
         if self.agent:
             self.agent.stop()
+        elif self.running:
+            # Still pruning screenshots before the first start: there is no process to wait for.
+            self.running = False
+            self.emit("changed")
+
+    def carry_state(self) -> dict:
+        """What the other view needs to continue this session the same way."""
+        return {"account_id": self.account_id, "effort": self._effort, "draft": self.composer._text().strip()}
+
+    def adopt_state(self, state: dict) -> None:
+        if state.get("account_id") in accounts.all_ids(self.app.settings):
+            self.account_id = state["account_id"]
+            self.refresh_accounts()
+        if state.get("effort"):
+            self._effort = state["effort"]
+        if state.get("draft"):
+            self.composer.buffer.set_text(state["draft"])
 
     @property
     def needs_confirm(self) -> bool:
@@ -278,6 +302,8 @@ class ChatView(Gtk.Box):
             self._show_banner("The extra arguments in Preferences have unbalanced quotes.", "Retry")
             return
         extra += self._chrome_args(extra)
+        if self._effort and "--effort" not in extra:  # keeps a chosen effort across restarts and view switches
+            extra += ["--effort", self._effort]
         path = find_transcript(self.session_id, self.app.projects_root) if self.mode == "resume" else None
         if path and self.app.settings["prune_screenshots"]:
             self._prune_then_start(path, extra)
@@ -412,13 +438,25 @@ class ChatView(Gtk.Box):
         self.composer.set_commands(commands.suggestions(reported))
         models = [m for m in info.get("models", []) if isinstance(m, dict)]
         self.composer.set_models(models, self._model_arg())
-        if not self._model_arg() and self.agent:
-            # The configured model (user, project and local settings merged by the CLI).
+        levels = next((m.get("supportedEffortLevels") for m in models if m.get("supportsEffort")
+                       and isinstance(m.get("supportedEffortLevels"), list)), None) or []
+        self._effort_levels = [str(level) for level in levels]
+        if self.agent:
+            # The configured model and effort (user, project and local settings merged by the CLI).
             def configured(data):
                 effective = data.get("effective") if isinstance(data, dict) else None
-                model = effective.get("model") if isinstance(effective, dict) else None
-                if isinstance(model, str) and model:
+                if not isinstance(effective, dict):
+                    return
+                model = effective.get("model")
+                if isinstance(model, str) and model and not self._model_arg():
                     self.composer.set_models(models, model)
+                if self._effort is None:
+                    # "applied" is what this process really uses (max cannot be saved in settings,
+                    # so "effective" never shows it); without an override it is the default.
+                    applied = data.get("applied") if isinstance(data.get("applied"), dict) else {}
+                    level = applied.get("effort") or effective.get("effortLevel")
+                    self._configured_effort = level if isinstance(level, str) else None
+                self.composer.set_effort(self._effort_levels, self._configured_effort, self._effort)
 
             self.agent.request("get_settings", {}, configured)
         mode = info.get("current_permission_mode")
@@ -426,6 +464,28 @@ class ChatView(Gtk.Box):
             self.permission_mode = mode
             self.composer.set_mode(mode)
         self._refresh_meters()
+
+    def set_effort(self, level: str | None) -> None:
+        """Effort for this session only (apply_flag_settings); settings.json is never touched."""
+        self._effort = level
+        self.composer.set_effort(self._effort_levels, self._configured_effort, level)
+        if not (self.agent and self.running):
+            return  # applied with --effort when the process starts
+
+        if self._effort_inflight:
+            return  # the CLI takes one apply_flag_settings at a time; the latest choice follows
+        self._effort_inflight = True
+        sent = level
+
+        def answered(_response=None, error: str | None = None):
+            self._effort_inflight = False
+            if error:
+                self._append(Notice(f"Could not change the effort: {error}", "warning"))
+            elif self._effort != sent:
+                self.set_effort(self._effort)
+
+        self.agent.request("apply_flag_settings", {"settings": {"effortLevel": level}}, answered,
+                           lambda error: answered(error=error))
 
     def _model_arg(self) -> str | None:
         """The model forced through extra arguments, so the picker never shows the wrong one."""
@@ -442,6 +502,7 @@ class ChatView(Gtk.Box):
 
     def _on_exited(self, _agent, code: int, stderr: str) -> None:
         self.running = False
+        self._effort_inflight = False  # its answer will never come; the next start passes --effort
         self.task_panel.stop_all()
         if self.remote_url:
             self._remote_changed(None)
@@ -907,6 +968,14 @@ class ChatView(Gtk.Box):
     def _model_changed(self, model: str) -> None:
         if self.agent:
             self.agent.set_model(None if model == "default" else model)
+            if self._effort is None:  # each model may have its own default effort (modelSettings)
+                def applied(data):
+                    level = ((data or {}).get("applied") or {}).get("effort") if isinstance(data, dict) else None
+                    if isinstance(level, str) and self._effort is None:
+                        self._configured_effort = level
+                        self.composer.set_effort(self._effort_levels, level, None)
+
+                GLib.timeout_add(600, lambda: self.agent and self.agent.request("get_settings", {}, applied) and False)
         self._cache_warm_at = None  # each model has its own cache
         self._update_cache()
 
@@ -1041,6 +1110,17 @@ class ChatView(Gtk.Box):
             self.toggle_remote_control()
         elif name == "restart":
             self.emit("request", "restart-claude", "")
+        elif name == "effort":
+            level = argument.lower()
+            if not level:
+                self.composer.effort_drop.activate()
+            elif level in ("auto", "default", "reset"):
+                self.set_effort(None)
+            elif level in self.composer.effort_values:
+                self.set_effort(level)
+            else:
+                self._append(Notice(f"Unknown effort level “{argument}”. Use one of: "
+                                    + ", ".join(v for v in self.composer.effort_values if v) + ", or default."))
 
     def toggle_remote_control(self) -> None:
         if not self.agent or not self.running:
